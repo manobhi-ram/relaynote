@@ -1,3 +1,7 @@
+from sqlalchemy import select
+
+from app.models.note_change import NoteChange
+from app.models.user import User
 from tests.helpers import create_note, create_user_headers
 
 
@@ -33,7 +37,7 @@ def test_note_input_and_pagination_validation(client) -> None:
     assert invalid_limit.status_code == 422
 
 
-def test_update_uses_version_compare_and_swap(client) -> None:
+def test_update_uses_version_compare_and_swap(client, db_session) -> None:
     headers = create_user_headers(client)
     note = create_note(client, headers)
 
@@ -60,6 +64,18 @@ def test_update_uses_version_compare_and_swap(client) -> None:
     current = client.get(f"/api/v1/notes/{note['id']}", headers=headers)
     assert current.json()["content"] == note["content"]
 
+    owner = db_session.scalar(select(User).where(User.email == "reader@example.com"))
+    changes = list(
+        db_session.scalars(
+            select(NoteChange).where(NoteChange.owner_id == owner.id).order_by(NoteChange.sequence)
+        )
+    )
+    assert owner.sync_sequence == 2
+    assert [(change.sequence, change.change_type) for change in changes] == [
+        (1, "created"),
+        (2, "updated"),
+    ]
+
 
 def test_update_requires_a_change_and_rejects_null_fields(client) -> None:
     headers = create_user_headers(client)
@@ -80,7 +96,7 @@ def test_update_requires_a_change_and_rejects_null_fields(client) -> None:
     assert null_title.status_code == 422
 
 
-def test_delete_removes_note(client) -> None:
+def test_delete_hides_note_from_active_crud(client) -> None:
     headers = create_user_headers(client)
     note = create_note(client, headers)
 

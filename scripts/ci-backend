@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+python -m pip check
+python -m ruff check app tests alembic benchmarks
+python -m ruff format --check app tests alembic benchmarks
+python -m alembic upgrade head
+python -m alembic check
+python -m pytest

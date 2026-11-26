@@ -5,7 +5,7 @@ from sqlalchemy import create_engine, pool
 from alembic import context
 from app.core.config import get_settings
 from app.db.base import Base
-from app.models import Note, User  # noqa: F401
+from app.models import Note, NoteChange, SyncOperation, User  # noqa: F401
 
 config = context.config
 
@@ -36,7 +36,7 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
-    connectable = create_engine(database_url(), poolclass=pool.NullPool)
+    connectable = create_engine(database_url(), poolclass=pool.NullPool, hide_parameters=True)
 
     with connectable.connect() as connection:
         context.configure(

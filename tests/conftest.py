@@ -1,4 +1,5 @@
 import os
+import secrets
 from collections.abc import Generator
 
 import pytest
@@ -10,13 +11,13 @@ from sqlalchemy.pool import StaticPool
 
 os.environ["ENVIRONMENT"] = "test"
 os.environ["DATABASE_URL"] = "sqlite+pysqlite:///:memory:"
-os.environ["SECRET_KEY"] = "test-secret-key-that-is-at-least-32-characters-long"
+os.environ.setdefault("SECRET_KEY", secrets.token_urlsafe(48))
 os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
 
 from app.db.base import Base  # noqa: E402
 from app.db.session import get_db  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import Note, User  # noqa: E402, F401
+from app.models import Note, NoteChange, User  # noqa: E402, F401
 
 test_database_url = os.getenv("TEST_DATABASE_URL", "sqlite+pysqlite://")
 parsed_url = make_url(test_database_url)

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export VITE_DEV_API_TARGET=http://127.0.0.1:58000
+export RELAYNOTE_LIVE_E2E=1
+export RELAYNOTE_REQUIRE_BROWSER_PASS=1
+export RELAYNOTE_BROWSER_REPORT=artifacts/reports/live.json
+python -m alembic upgrade head
+python -m alembic check
+python -m uvicorn app.main:app --host 127.0.0.1 --port 58000 --no-access-log &
+api_pid=$!
+trap 'kill "$api_pid" 2>/dev/null || true; wait "$api_pid" 2>/dev/null || true' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+for attempt in {1..30}; do
+  if curl -fsS --max-time 2 "$VITE_DEV_API_TARGET/ready" >/dev/null 2>&1; then break; fi
+  kill -0 "$api_pid"
+  sleep 1
+done
+curl -fsS --max-time 2 "$VITE_DEV_API_TARGET/ready" >/dev/null
+printf '%s\n' 'FastAPI readiness probe confirmed a PostgreSQL connection.'
+cd frontend
+npm run test:e2e -- "$@" 'e2e/live-' \
+  --output=artifacts/live --trace=off --reporter=./e2e/privacy-reporter.ts

@@ -1,0 +1,87 @@
+name: ${BENCHMARK_PROJECT_NAME:-relaynote-benchmark}
+
+services:
+  benchmark-db:
+    image: postgres:16-alpine
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=all
+    environment:
+      POSTGRES_DB: ${BENCHMARK_POSTGRES_DB:-relaynote_benchmark}
+      POSTGRES_USER: ${BENCHMARK_POSTGRES_USER:-relaynote_benchmark}
+      POSTGRES_PASSWORD: ${BENCHMARK_POSTGRES_PASSWORD:?Set BENCHMARK_POSTGRES_PASSWORD in .env}
+    volumes:
+      - benchmark_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+    restart: "no"
+
+  benchmark-api:
+    build:
+      context: .
+      target: runtime
+    environment:
+      ENVIRONMENT: test
+      SECRET_KEY: ${BENCHMARK_SECRET_KEY:?Set BENCHMARK_SECRET_KEY in .env}
+      DATABASE_URL: postgresql+psycopg://${BENCHMARK_POSTGRES_USER:-relaynote_benchmark}:${BENCHMARK_POSTGRES_PASSWORD}@benchmark-db:5432/${BENCHMARK_POSTGRES_DB:-relaynote_benchmark}
+      ACCESS_TOKEN_EXPIRE_MINUTES: 30
+    command:
+      - sh
+      - -c
+      - >-
+        alembic upgrade head &&
+        exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --no-access-log
+    depends_on:
+      benchmark-db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://localhost:8000/health')
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+    restart: "no"
+
+  benchmark-runner:
+    build:
+      context: .
+      target: benchmark
+    user: ${BENCHMARK_UID:-1000}:${BENCHMARK_GID:-1000}
+    environment:
+      ENVIRONMENT: test
+      SECRET_KEY: ${BENCHMARK_SECRET_KEY:?Set BENCHMARK_SECRET_KEY in .env}
+      DATABASE_URL: postgresql+psycopg://${BENCHMARK_POSTGRES_USER:-relaynote_benchmark}:${BENCHMARK_POSTGRES_PASSWORD}@benchmark-db:5432/${BENCHMARK_POSTGRES_DB:-relaynote_benchmark}
+      BENCHMARK_DATABASE_URL: postgresql+psycopg://${BENCHMARK_POSTGRES_USER:-relaynote_benchmark}:${BENCHMARK_POSTGRES_PASSWORD}@benchmark-db:5432/${BENCHMARK_POSTGRES_DB:-relaynote_benchmark}
+      BENCHMARK_ALLOW_RESET: ${BENCHMARK_POSTGRES_DB:-relaynote_benchmark}
+      BENCHMARK_BASE_URL: http://benchmark-api:8000
+      BENCHMARK_MODE: ${BENCHMARK_MODE:-smoke}
+      BENCHMARK_OUTPUT_DIR: /results
+      BENCHMARK_GIT_SHA: ${BENCHMARK_GIT_SHA:-unknown}
+      BENCHMARK_GIT_DIRTY: ${BENCHMARK_GIT_DIRTY:-unknown}
+      BENCHMARK_HOST_OS: ${BENCHMARK_HOST_OS:-not-reported}
+      BENCHMARK_HOST_ARCH: ${BENCHMARK_HOST_ARCH:-not-reported}
+      BENCHMARK_HOST_CPU: ${BENCHMARK_HOST_CPU:-not-reported}
+      BENCHMARK_HOST_MEMORY_BYTES: ${BENCHMARK_HOST_MEMORY_BYTES:-not-reported}
+    volumes:
+      - type: bind
+        source: ${BENCHMARK_RESULTS_DIR:-./benchmark-results}
+        target: /results
+    depends_on:
+      benchmark-api:
+        condition: service_healthy
+    command: ["run", "--mode", "${BENCHMARK_MODE:-smoke}"]
+    restart: "no"
+
+volumes:
+  benchmark_postgres_data:

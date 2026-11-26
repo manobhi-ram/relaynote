@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+repository_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+compose_file="${repository_root}/docker-compose.benchmark.yml"
+benchmark_project="${BENCHMARK_PROJECT_NAME:-relaynote-benchmark}"
+benchmark_mode="${1:-${BENCHMARK_MODE:-smoke}}"
+benchmark_database="${BENCHMARK_POSTGRES_DB:-relaynote_benchmark}"
+
+if [[ "${benchmark_mode}" != "smoke" && "${benchmark_mode}" != "extended" ]]; then
+    echo "Usage: $0 [smoke|extended] [benchmark options]" >&2
+    exit 2
+fi
+if [[ $# -gt 0 ]]; then
+    shift
+fi
+
+if [[ "${benchmark_project}" != "relaynote-benchmark" && "${benchmark_project}" != relaynote-benchmark-* ]]; then
+    echo "BENCHMARK_PROJECT_NAME must be relaynote-benchmark or start with relaynote-benchmark-." >&2
+    exit 2
+fi
+
+if [[ "${benchmark_database}" != *_benchmark ]]; then
+    echo "BENCHMARK_POSTGRES_DB must end in _benchmark." >&2
+    exit 2
+fi
+
+if ! command -v docker >/dev/null 2>&1; then
+    echo "Docker with the Compose plugin is required." >&2
+    exit 1
+fi
+
+if ! docker compose version >/dev/null 2>&1; then
+    echo "The Docker Compose plugin is required." >&2
+    exit 1
+fi
+
+benchmark_results="${BENCHMARK_RESULTS_DIR:-${repository_root}/benchmark-results}"
+mkdir -p "${benchmark_results}"
+
+export BENCHMARK_PROJECT_NAME="${benchmark_project}"
+export BENCHMARK_MODE="${benchmark_mode}"
+export BENCHMARK_RESULTS_DIR="${benchmark_results}"
+export BENCHMARK_UID="${BENCHMARK_UID:-$(id -u)}"
+export BENCHMARK_GID="${BENCHMARK_GID:-$(id -g)}"
+export COMPOSE_PROGRESS="${COMPOSE_PROGRESS:-plain}"
+export BENCHMARK_HOST_OS="${BENCHMARK_HOST_OS:-$(uname -sr)}"
+export BENCHMARK_HOST_ARCH="${BENCHMARK_HOST_ARCH:-$(uname -m)}"
+if command -v sysctl >/dev/null 2>&1; then
+    export BENCHMARK_HOST_CPU="${BENCHMARK_HOST_CPU:-$(sysctl -n machdep.cpu.brand_string 2>/dev/null || true)}"
+    export BENCHMARK_HOST_MEMORY_BYTES="${BENCHMARK_HOST_MEMORY_BYTES:-$(sysctl -n hw.memsize 2>/dev/null || true)}"
+fi
+
+if command -v git >/dev/null 2>&1 && git -C "${repository_root}" rev-parse HEAD >/dev/null 2>&1; then
+    export BENCHMARK_GIT_SHA="${BENCHMARK_GIT_SHA:-$(git -C "${repository_root}" rev-parse HEAD)}"
+    if [[ -n "$(git -C "${repository_root}" status --porcelain)" ]]; then
+        export BENCHMARK_GIT_DIRTY="${BENCHMARK_GIT_DIRTY:-true}"
+    else
+        export BENCHMARK_GIT_DIRTY="${BENCHMARK_GIT_DIRTY:-false}"
+    fi
+else
+    export BENCHMARK_GIT_SHA="${BENCHMARK_GIT_SHA:-unknown}"
+    export BENCHMARK_GIT_DIRTY="${BENCHMARK_GIT_DIRTY:-unknown}"
+fi
+
+compose=(
+    docker compose
+    --project-name "${benchmark_project}"
+    --file "${compose_file}"
+)
+
+cleanup() {
+    exit_code=$?
+    trap - EXIT
+    "${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
+    exit "${exit_code}"
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+cd "${repository_root}"
+
+# Remove only the dedicated benchmark project and volume left by an interrupted prior run.
+"${compose[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
+"${compose[@]}" config --quiet
+
+echo "Running RelayNote ${benchmark_mode} benchmarks."
+echo "Results will be written to ${benchmark_results}."
+
+"${compose[@]}" build benchmark-api benchmark-runner
+"${compose[@]}" up --detach --no-build --wait benchmark-api
+"${compose[@]}" run --rm --no-deps benchmark-runner run --mode "${benchmark_mode}" "$@"

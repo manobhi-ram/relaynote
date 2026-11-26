@@ -1,5 +1,5 @@
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, Optional
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -13,10 +13,12 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     app_name: str = "RelayNote API"
     environment: Literal["development", "test", "production"] = "development"
+    api_docs_enabled: Optional[bool] = None
     database_url: str = Field(min_length=1)
     secret_key: SecretStr
     access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)

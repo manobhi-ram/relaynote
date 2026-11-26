@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Optional
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -10,6 +10,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
     func,
 )
@@ -25,7 +26,14 @@ class Note(Base):
     __tablename__ = "notes"
     __table_args__ = (
         CheckConstraint("version >= 1", name="version_positive"),
-        Index("ix_notes_owner_updated", "owner_id", "updated_at"),
+        UniqueConstraint("id", "owner_id", name="uq_notes_id_owner_id"),
+        Index(
+            "ix_notes_owner_active_updated",
+            "owner_id",
+            "deleted_at",
+            "updated_at",
+            "id",
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid4)
@@ -49,6 +57,10 @@ class Note(Base):
         server_default=func.now(),
         onupdate=utc_now,
         nullable=False,
+    )
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
     )
 
     owner: Mapped["User"] = relationship(back_populates="notes")
