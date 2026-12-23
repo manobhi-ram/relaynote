@@ -88,7 +88,14 @@ docker run --rm -d --name relaynote-browser-api --network relaynote_browser_e2e_
   --cap-drop=ALL --security-opt=no-new-privileges \
   -e ENVIRONMENT=test -e SECRET_KEY \
   -e DATABASE_URL="postgresql+psycopg://relaynote:$POSTGRES_PASSWORD@db:5432/$POSTGRES_DB" \
-  relaynote-browser-api:local sh -c 'alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --no-access-log'
+  -e SYNC_HISTORY_FILE=/tmp/relaynote-browser-history.json \
+  relaynote-browser-api:local sh -ec '
+    alembic upgrade head
+    python -m app.sync_history_admin initialize
+    python -m app.sync_history_admin bind --previous unbound
+    python -m app.sync_history_admin activate
+    exec uvicorn app.main:app --host 0.0.0.0 --no-access-log
+  '
 docker exec relaynote-browser-api python -c 'import time, urllib.request
 for attempt in range(30):
     try:
@@ -179,3 +186,11 @@ static capability results. It includes the expected count and failed step catego
 available. It retains failure screenshots and traces for synthetic fixtures only. Live tests
 omit screenshots and raw traces because inspection files can expose note text and
 authorization headers.
+
+## Phase 4B-2C qualification
+
+Use the [qualification procedure and evidence](browser-qualification.md)
+for restore-history, pinned pagination, conflict replay, and browser-local
+export cases. The qualification mode records fixed workflow markers and
+recognized HTTP statuses. It retains masked failure screenshots and excludes
+browser storage and raw network payloads.

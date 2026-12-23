@@ -12,6 +12,7 @@ import type {
   PushRequest,
   PushResponse,
 } from '../src/api/contracts'
+import { trace } from './qualification'
 import { closeLiveContexts } from './live-browser-helpers'
 
 test.use({ trace: 'off', screenshot: 'off' })
@@ -131,10 +132,15 @@ async function pushFrom(page: Page, payload: PushOperation) {
     const raw = sessionStorage.getItem('relaynote.auth.session.v1')
     if (!raw) throw new Error('No test session')
     const { accessToken } = JSON.parse(raw) as { accessToken: string }
+    const auth = { Authorization: `Bearer ${accessToken}` }
+    const snapshot = await fetch('/api/v1/sync/bootstrap', { headers: auth })
+    if (!snapshot.ok) throw new Error(`Bootstrap failed: ${snapshot.status}`)
+    const { generation } = (await snapshot.json()) as { generation: string }
     const response = await fetch('/api/v1/sync/push', {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${accessToken}`,
+        ...auth,
+        'X-RelayNote-Sync-Generation': generation,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ operations: [operation] }),
@@ -292,9 +298,11 @@ test('a copied resolution replays across reload after a lost server acknowledgme
     browser,
     baseURL,
   )
+  const record = trace(b, 'reader')
   try {
     const modal = await comparison(b)
     let acceptReplay = false
+    let firstAcknowledgmentDropped = false
     let completeRetryClick!: () => void
     const retryClicked = new Promise<void>((resolve) => {
       completeRetryClick = resolve
@@ -316,8 +324,12 @@ test('a copied resolution replays across reload after a lost server acknowledgme
       const result = await route.fetch({ timeout: 10_000 })
       expect(result.status()).toBe(200)
       outcomes.push((await result.json()) as PushResponse)
-      if (outcomes.length === 1) await route.abort()
-      else await route.fulfill({ response: result })
+      if (outcomes.length === 1) {
+        await route.abort()
+        firstAcknowledgmentDropped = true
+      } else {
+        await route.fulfill({ response: result })
+      }
     })
     await modal
       .getByRole('button', { name: 'Save local version as a new note' })
@@ -325,12 +337,14 @@ test('a copied resolution replays across reload after a lost server acknowledgme
     await expect
       .poll(() => outcomes[0]?.results[0]?.outcome, { timeout: 20_000 })
       .toBe('applied')
+    await expect.poll(() => firstAcknowledgmentDropped).toBe(true)
     await expect(
       modal.getByText(/Waiting for the server acknowledgment/),
     ).toBeVisible()
     await expect(
       modal.getByRole('region', { name: 'Local version' }),
     ).toContainText(localText)
+    record('copy applied, acknowledgment intentionally lost')
     await b.reload({ waitUntil: 'domcontentloaded', timeout: 20_000 })
     await b
       .getByRole('navigation', { name: 'Notes' })
@@ -340,6 +354,7 @@ test('a copied resolution replays across reload after a lost server acknowledgme
     await expect(
       resumed.getByText(/Waiting for the server acknowledgment/),
     ).toBeVisible()
+    record('pending resolution visible after reload')
     acceptReplay = true
     try {
       await resumed
@@ -351,6 +366,7 @@ test('a copied resolution replays across reload after a lost server acknowledgme
     await expect
       .poll(() => outcomes[1]?.results[0]?.replayed, { timeout: 20_000 })
       .toBe(true)
+    record('server confirmed idempotent replay')
     await expect(
       resumed.getByText('The new note is synchronized. Conflict resolved.'),
     ).toBeVisible()

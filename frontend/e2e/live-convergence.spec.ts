@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type BrowserContext, type Page } from '@playwright/test'
 import type { PullPage, PushRequest, PushResponse } from '../src/api/contracts'
-import { closeLiveContexts } from './live-browser-helpers'
+import { trace } from './qualification'
+import { closeLiveContexts, waitForWorkspaceIdle } from './live-browser-helpers'
 
 test.use({ trace: 'off', screenshot: 'off' })
 test.skip(
@@ -14,10 +15,15 @@ async function sendLivePush(page: Page, request: PushRequest) {
     const raw = sessionStorage.getItem('relaynote.auth.session.v1')
     if (!raw) throw new Error('Expected an authenticated test workspace')
     const { accessToken } = JSON.parse(raw) as { accessToken: string }
+    const auth = { Authorization: `Bearer ${accessToken}` }
+    const snapshot = await fetch('/api/v1/sync/bootstrap', { headers: auth })
+    if (!snapshot.ok) throw new Error(`Bootstrap failed: ${snapshot.status}`)
+    const { generation } = (await snapshot.json()) as { generation: string }
     const response = await fetch('/api/v1/sync/push', {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${accessToken}`,
+        ...auth,
+        'X-RelayNote-Sync-Generation': generation,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
@@ -186,55 +192,86 @@ test('a remote tombstone leaves the other browser’s conflicting offline text r
   }
 })
 
-test('a real concurrent write stays outside the second page of a pinned window', async ({
-  browser,
-  baseURL,
-}) => {
-  test.setTimeout(100_000)
-  const contextA = await browser.newContext({ baseURL })
-  const contextB = await browser.newContext({ baseURL })
-  try {
-    const [a, b] = await Promise.all([contextA.newPage(), contextB.newPage()])
-    const email = `window-${randomUUID()}@example.com`
-    const password = randomUUID()
-    await signIn(a, email, password, true)
-    const initialPull = b.waitForResponse((result) =>
-      result.url().includes('/api/v1/sync/changes?'),
-    )
-    await signIn(b, email, password)
-    await initialPull
-    await expect(b.getByRole('button', { name: 'Sync Now' })).toBeVisible()
+const pinnedWindowTest = test.extend<{
+  seededWindow: { a: Page; b: Page; record: ReturnType<typeof trace> }
+}>({
+  seededWindow: [
+    async ({ browser, baseURL }, runFixture) => {
+      const contextA = await browser.newContext({ baseURL })
+      const contextB = await browser.newContext({ baseURL })
+      try {
+        const [a, b] = await Promise.all([
+          contextA.newPage(),
+          contextB.newPage(),
+        ])
+        const record = trace(b, 'reader')
+        trace(a, 'writer')
+        const email = `window-${randomUUID()}@example.com`
+        const password = randomUUID()
+        // Keep the reader's manual pulls in control while the writer seeds 51
+        // changes. The periodic pull could otherwise run before the route is set.
+        await b.addInitScript(() => {
+          Object.defineProperty(document, 'visibilityState', {
+            configurable: true,
+            value: 'hidden',
+          })
+        })
+        await signIn(a, email, password, true)
+        const [initialPull] = await Promise.all([
+          b.waitForResponse((result) =>
+            result.url().includes('/api/v1/sync/changes?'),
+          ),
+          signIn(b, email, password),
+        ])
+        expect(initialPull.status()).toBe(200)
+        record('initial pull returned')
+        await waitForWorkspaceIdle(b)
+        record('initial pull released workspace lock')
+        await expect(b.getByRole('button', { name: 'Sync Now' })).toBeVisible()
 
-    const noteId = randomUUID()
-    await sendLivePush(a, {
-      operations: [
-        {
-          operation_id: randomUUID(),
-          note_id: noteId,
-          type: 'create',
-          title: 'Paged note',
-        },
-        ...Array.from({ length: 49 }, (_, index) => ({
-          operation_id: randomUUID(),
-          note_id: noteId,
-          type: 'update' as const,
-          base_version: index + 1,
-          content: `Version ${index + 2}`,
-        })),
-      ],
-    })
-    await sendLivePush(a, {
-      operations: [
-        {
-          operation_id: randomUUID(),
-          note_id: noteId,
-          type: 'update',
-          base_version: 50,
-          content: 'Version 51',
-        },
-      ],
-    })
+        const noteId = randomUUID()
+        await sendLivePush(a, {
+          operations: [
+            {
+              operation_id: randomUUID(),
+              note_id: noteId,
+              type: 'create',
+              title: 'Paged note',
+            },
+            ...Array.from({ length: 49 }, (_, index) => ({
+              operation_id: randomUUID(),
+              note_id: noteId,
+              type: 'update' as const,
+              base_version: index + 1,
+              content: `Version ${index + 2}`,
+            })),
+          ],
+        })
+        await sendLivePush(a, {
+          operations: [
+            {
+              operation_id: randomUUID(),
+              note_id: noteId,
+              type: 'update',
+              base_version: 50,
+              content: 'Version 51',
+            },
+          ],
+        })
+        await runFixture({ a, b, record })
+      } finally {
+        await closeLiveContexts(contextB, contextA)
+      }
+    },
+    // The warm run took about 73 seconds to seed both live batches.
+    { timeout: 120_000 },
+  ],
+})
 
+pinnedWindowTest(
+  'a real concurrent write stays outside the second page of a pinned window',
+  async ({ seededWindow: { a, b, record } }) => {
+    test.setTimeout(100_000)
     const requests: Array<{
       after: string | null
       bound: string | null
@@ -250,6 +287,7 @@ test('a real concurrent write stays outside the second page of a pinned window',
         result: body,
       })
       if (query.get('after_sequence') === '0') {
+        record('first page pinned; starting concurrent write')
         // PostgreSQL has already returned the first page and its bound.
         await sendLivePush(a, {
           operations: [
@@ -262,6 +300,7 @@ test('a real concurrent write stays outside the second page of a pinned window',
           ],
         })
       }
+      record('returning page to reader')
       await route.fulfill({ response: result })
     })
 
@@ -288,7 +327,5 @@ test('a real concurrent write stays outside the second page of a pinned window',
     ).toBeVisible()
     expect(requests[2]?.result.next_sequence).toBe(52)
     expect(requests[2]?.bound).toBeNull()
-  } finally {
-    await closeLiveContexts(contextB, contextA)
-  }
-})
+  },
+)

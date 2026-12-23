@@ -34,6 +34,7 @@ import type {
 import { ConflictDialog } from './components/ConflictDialog'
 import { ConflictHistory } from './components/ConflictHistory'
 import { createConflictExportFile } from './domain/conflictExport'
+import { needsSyncRecovery } from './domain/models'
 import { useOnlineStatus } from './hooks/useOnlineStatus'
 import { useSerializedAutosave } from './hooks/useSerializedAutosave'
 import { RelayNoteRepository } from './storage'
@@ -46,6 +47,7 @@ import {
   type PullSyncState,
 } from './sync/PullSyncController'
 import { withWorkspaceLock } from './sync/workspaceLock'
+import { recoveryExport } from './sync/recovery'
 import {
   ConflictResolutionController,
   type ConflictReview,
@@ -110,15 +112,18 @@ function statusFor(
   return note.acknowledgedVersion === null ? 'local-only' : 'synchronized'
 }
 
-function toEditableNote(note: LocalNoteRecord | null): EditableNote | null {
+function toEditableNote(
+  note: LocalNoteRecord | null,
+  recoveryRequired: boolean,
+): EditableNote | null {
   if (!note) return null
   return {
     id: note.noteId,
     title: note.localState.title,
     content: note.localState.content,
     updatedAt: note.localState.updatedAt,
-    serverVersion: note.acknowledgedVersion,
-    serverAbsent: note.serverAbsent === true,
+    serverVersion: recoveryRequired ? null : note.acknowledgedVersion,
+    serverAbsent: !recoveryRequired && note.serverAbsent === true,
   }
 }
 
@@ -167,6 +172,8 @@ function Workspace({
   })
   const initializationRef = useRef(0)
   const refreshRef = useRef(0)
+  const [recoveryOwner, setRecoveryOwner] = useState<string | null>(null)
+  const [recoveryMessage, setRecoveryMessage] = useState<string | null>(null)
   const editorDraftRef = useRef<PendingSave | null>(null)
   const pushControllerRef = useRef<PushSyncController | null>(null)
   const pullControllerRef = useRef<PullSyncController | null>(null)
@@ -220,6 +227,9 @@ function Workspace({
       setConflictNoteIds(conflictIds)
       setConflictRecords(conflicts)
       setSavedPullTime(syncState?.lastPullCompletedAt ?? null)
+      setRecoveryOwner(
+        needsSyncRecovery(syncState) ? activeSession.userId : null,
+      )
       setLoadedUserId(activeSession.userId)
       setSelectedNoteId((current) =>
         current && storedNotes.some((note) => note.noteId === current)
@@ -325,6 +335,7 @@ function Workspace({
 
   const requestPush = useCallback(() => {
     const expected = getSession()
+    if (expected && recoveryOwner === expected.userId) return
     const pull = pullControllerRef.current
     void pushControllerRef.current
       ?.syncNow()
@@ -338,7 +349,44 @@ function Workspace({
           setWorkspaceError('Could not read the local synchronization queue.')
         }
       })
-  }, [getSession])
+  }, [getSession, recoveryOwner])
+
+  const downloadRecovery = useCallback(
+    async (checkReceipts: boolean) => {
+      const active = getSession()
+      if (!active || recoveryOwner !== active.userId) return
+      const current = () => getSession() === active
+      setRecoveryMessage(null)
+      try {
+        await flushAutosave()
+        const evidence = await repository.readSyncRecovery(active.userId)
+        const file = await recoveryExport(
+          evidence,
+          active,
+          current,
+          checkReceipts ? apiClient : undefined,
+        )
+        if (!current()) return
+        const url = URL.createObjectURL(
+          new Blob([JSON.stringify(file, null, 2)], {
+            type: 'application/json',
+          }),
+        )
+        const link = document.createElement('a')
+        link.href = url
+        link.download = 'relaynote-sync-recovery.json'
+        link.click()
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+        setRecoveryMessage('Recovery evidence downloaded.')
+      } catch {
+        if (current())
+          setRecoveryMessage(
+            'Could not complete the export. Your local records are unchanged. Try downloading without checking receipts.',
+          )
+      }
+    },
+    [apiClient, flushAutosave, getSession, recoveryOwner, repository],
+  )
 
   const reviewConflict = useCallback(async (noteId: string) => {
     const controller = resolutionRef.current
@@ -465,6 +513,8 @@ function Workspace({
       setWorkspaceError(null)
       setLoadedUserId(null)
       setSavedPullTime(null)
+      setRecoveryOwner(null)
+      setRecoveryMessage(null)
       setNotes([])
       setOperations([])
       setConflictNoteIds(new Set())
@@ -777,6 +827,7 @@ function Workspace({
     )
   }
 
+  const recoveryRequired = recoveryOwner === activeSession.userId
   const matchingNotes = notes.filter((note) => {
     const query = searchQuery.trim().toLocaleLowerCase()
     return (
@@ -799,7 +850,7 @@ function Workspace({
       title: note.localState.title,
       content: note.localState.content,
       updatedAt: note.localState.updatedAt,
-      status,
+      status: recoveryRequired ? 'recovery-required' : status,
     }
   })
   const selectedDisplayStatus = selectedNote
@@ -814,7 +865,9 @@ function Workspace({
             (selectedDisplayStatus === 'local-only' ||
               selectedDisplayStatus === 'pending')
           ? 'saved'
-          : selectedDisplayStatus
+          : recoveryRequired
+            ? 'recovery-required'
+            : selectedDisplayStatus
 
   const pendingCount = Math.max(operations.length, pushState.pendingCount)
   const syncLabel =
@@ -840,7 +893,33 @@ function Workspace({
   return (
     <AppShell
       banner={
-        workspaceError ? (
+        recoveryRequired ? (
+          <div>
+            <p role="alert">
+              Synchronization needs recovery. Your local notes, pending
+              operations and conflicts are preserved. Previously acknowledged
+              edits may be missing from the server. Recovery files can contain
+              private note text.
+            </p>
+            <button
+              type="button"
+              className="text-button"
+              onClick={() => void downloadRecovery(false)}
+            >
+              Download recovery evidence
+            </button>
+            {online && (
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => void downloadRecovery(true)}
+              >
+                Verify receipts and download
+              </button>
+            )}
+            {recoveryMessage && <p role="status">{recoveryMessage}</p>}
+          </div>
+        ) : workspaceError ? (
           <span role="alert">
             {workspaceError} Your local workspace is still available.
           </span>
@@ -858,18 +937,25 @@ function Workspace({
       }
       online={online}
       onRetrySync={
-        online && pushState.phase === 'error' && pushState.recoverable
+        online &&
+        !recoveryRequired &&
+        pushState.phase === 'error' &&
+        pushState.recoverable
           ? requestPush
           : undefined
       }
-      onSyncNow={online && !syncBusy ? requestPush : undefined}
+      onSyncNow={
+        online && !syncBusy && !recoveryRequired ? requestPush : undefined
+      }
       onConflictHistory={
         historyOwnerId === activeSession.userId
           ? undefined
           : () => void openHistory()
       }
       conflictCount={conflictNoteIds.size}
-      lastSyncAt={pullState.lastCompletedAt ?? savedPullTime}
+      lastSyncAt={
+        recoveryRequired ? null : (pullState.lastCompletedAt ?? savedPullTime)
+      }
       sidebar={
         <NotesSidebar
           accountEmail={activeSession.email}
@@ -883,20 +969,24 @@ function Workspace({
         />
       }
       syncLabel={
-        pulling
-          ? 'Downloading changes…'
-          : pullState.phase === 'error' && online
-            ? 'Download failed'
-            : pullState.hasMore && online
-              ? 'More changes pending'
-              : syncLabel
+        recoveryRequired
+          ? 'Recovery required'
+          : pulling
+            ? 'Downloading changes…'
+            : pullState.phase === 'error' && online
+              ? 'Download failed'
+              : pullState.hasMore && online
+                ? 'More changes pending'
+                : syncLabel
       }
       syncPhase={
-        pulling
-          ? 'syncing'
-          : pullState.phase === 'error' && online
-            ? 'error'
-            : pushState.phase
+        recoveryRequired
+          ? 'error'
+          : pulling
+            ? 'syncing'
+            : pullState.phase === 'error' && online
+              ? 'error'
+              : pushState.phase
       }
     >
       {historyOwnerId === activeSession.userId ? (
@@ -914,12 +1004,14 @@ function Workspace({
         <NoteEditor
           disabled={selectedNote?.localState.deleted}
           error={autosave.error}
-          note={toEditableNote(selectedNote)}
+          note={toEditableNote(selectedNote, recoveryRequired)}
           onChange={editNote}
           onCreate={() => void createNote()}
           onDelete={(noteId) => void deleteNote(noteId)}
           onResolveConflict={
-            selectedNote && conflictNoteIds.has(selectedNote.noteId)
+            !recoveryRequired &&
+            selectedNote &&
+            conflictNoteIds.has(selectedNote.noteId)
               ? () =>
                   setReviewTarget({
                     userId: activeSession.userId,

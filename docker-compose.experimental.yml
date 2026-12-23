@@ -1,0 +1,114 @@
+name: relaynote-experiment
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 96
+  stop_grace_period: 25s
+  logging:
+    driver: json-file
+    options: {max-size: "5m", max-file: "2"}
+
+x-api-settings: &api-settings
+  ENVIRONMENT: production
+  API_DOCS_ENABLED: "false"
+  REGISTRATION_ENABLED: "false"
+  SYNC_HISTORY_FILE: /sync-history/history.json
+
+services:
+  api:
+    <<: *hardening
+    build:
+      context: .
+      target: runtime
+    image: relaynote-experimental-api:local
+    env_file:
+      - ${RELAYNOTE_EXPERIMENT_DIR:?Set the absolute external experiment directory}/runtime.env
+    environment: *api-settings
+    volumes:
+      - type: bind
+        source: ${RELAYNOTE_EXPERIMENT_DIR:?Required}/history
+        target: /sync-history
+        read_only: true
+        bind: {create_host_path: false}
+    tmpfs: [/tmp:size=16m]
+    command: [uvicorn, "app.main:app", --host, "0.0.0.0", --port, "8000",
+              --workers, "1", --no-proxy-headers, --no-access-log, --limit-concurrency, "24",
+              --timeout-graceful-shutdown, "20"]
+    cpus: 1.0
+    mem_limit: 512m
+    restart: "no"
+    networks: [application, database]
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/8000
+          printf 'GET /ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+          read -r -t 3 protocol status rest <&3
+          [[ "$$protocol" == HTTP/1.1 && "$$status" == 200 ]]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
+      start_interval: 15s
+
+  gateway:
+    <<: *hardening
+    build:
+      context: .
+      dockerfile: ops/experimental/Dockerfile
+    image: relaynote-experimental-gateway:local
+    user: "101:101"
+    ports:
+      - "127.0.0.1:${RELAYNOTE_EXPERIMENT_PORT:-8443}:8443"
+    volumes:
+      - type: bind
+        source: ${RELAYNOTE_EXPERIMENT_DIR:?Required}/gateway
+        target: /tls
+        read_only: true
+        bind: {create_host_path: false}
+    tmpfs: ["/tmp:size=80m,mode=1777"]
+    cpus: 0.5
+    mem_limit: 128m
+    restart: "no"
+    networks: [ingress, application]
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, wget, -qO, /dev/null, "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  maintenance:
+    <<: *hardening
+    profiles: [maintenance]
+    image: relaynote-experimental-api:local
+    env_file:
+      - ${RELAYNOTE_EXPERIMENT_DIR:?Required}/migration.env
+    environment: *api-settings
+    user: "${RELAYNOTE_OPERATOR_UID:?Set to the ledger owner UID}:${RELAYNOTE_OPERATOR_GID:?Set to the ledger owner GID}"
+    volumes:
+      - type: bind
+        source: ${RELAYNOTE_EXPERIMENT_DIR:?Required}/history
+        target: /sync-history
+        bind: {create_host_path: false}
+    networks: [database]
+    tmpfs: [/tmp:size=16m]
+    cpus: 1.0
+    mem_limit: 512m
+    restart: "no"
+    command: [alembic, check]
+
+networks:
+  ingress:
+  application:
+    internal: true
+  database:
+    external: true
+    name: ${RELAYNOTE_EXPERIMENT_DB_NETWORK:?Set the isolated PostgreSQL network name}

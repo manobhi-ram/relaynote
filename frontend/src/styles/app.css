@@ -1090,12 +1090,14 @@ textarea:disabled {
 
 .status-badge--conflict,
 .status-badge--failed,
+.status-badge--recovery-required,
 .status-badge--error {
   color: var(--danger);
 }
 
 .status-badge--conflict .status-badge__dot,
 .status-badge--failed .status-badge__dot,
+.status-badge--recovery-required .status-badge__dot,
 .status-badge--error .status-badge__dot {
   background: var(--danger);
 }

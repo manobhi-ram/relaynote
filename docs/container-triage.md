@@ -57,6 +57,46 @@ from the matching image's Phase 4A-2 scan. Phase 4A-3 checked the vendor status 
 findings. Promotion still needs a current unfiltered scan and either a fix or justified owner
 acceptance for every blocking finding on the exact release digest. Owner acceptance is pending.
 
+## Phase 4B-0 disposition
+
+On November 28, 2026, every advisory below still listed an affected package in trixie.
+Debian listed no fixed trixie or trixie-security package for these 13 IDs. The local API
+image probe confirmed UID 999, zero effective and bounding capabilities, no-new-privileges,
+no active fstab entries, and the absence of `mount` and `systemd-homed`. The app uses
+PostgreSQL and serves HTTP over TCP. These controls apply to the inspected image under the
+tested run configuration. The eventual origin, TLS edge and host require their own checks.
+
+An unfiltered rescan of the rebuilt linux/amd64 runtime with Trivy 0.76.2 again reported
+**0 Critical and 49 High Debian package matches across the same 13 advisory IDs**. It
+reported no Python runtime findings and no fixed version for any High match. The Trivy DB
+was updated `2026-11-28T13:03:49Z`. The scanned image config digest
+`sha256:db445d7d9bdb328f81c6a6f78b49ff4bb94ab7b2e9d6c075bbf1c89072dc0b6c` and all 13
+root filesystem layers matched the Phase 4A-2 scan. The fresh report, image inspection,
+scanner DB metadata, and probe output are in the local ignored
+`frontend/artifacts/reports/phase4b0/` directory.
+
+| Advisory | Verified mitigation and limits | Remaining disposition |
+| --- | --- | --- |
+| CVE-2025-69720 | `infocmp` is present. HTTP request data has no terminal-parser path. | Local invocation remains affected. Keep shell and exec access restricted. [Debian](https://security-tracker.debian.org/tracker/CVE-2025-69720) |
+| CVE-2026-107494 | The API uses TCP. It exposes no OpenSSL QUIC peer. | OpenSSL stays affected. Verify the ingress TLS implementation separately. [Debian](https://security-tracker.debian.org/tracker/CVE-2026-107494) |
+| CVE-2026-124709 | The API starts Uvicorn on TCP and exposes no OpenSSL QUIC server. | OpenSSL stays affected. Review HTTP/3 at the edge before enabling it. [Debian](https://security-tracker.debian.org/tracker/CVE-2026-124709) |
+| CVE-2026-119373 | Non-test configuration requires PostgreSQL. The API accepts no FTS5 index inputs. | The SQLite library is present. Keep untrusted SQLite indexing out of this runtime. [Debian](https://security-tracker.debian.org/tracker/CVE-2026-119373) |
+| CVE-2026-119374 | The API accepts no SQLite database files. | The SQLite library remains affected when processing a corrupted FTS5 index. [Debian](https://security-tracker.debian.org/tracker/CVE-2026-119374) |
+| CVE-2026-119379 | Sync accepts JSON, with no SQLite changeset application path. | SQLite changeset processing remains affected in the installed library. [Debian](https://security-tracker.debian.org/tracker/CVE-2026-119379) |
+| CVE-2026-16742 | `systemd-homed` is absent. The image runs the API as a fixed service UID. | Systemd libraries remain installed. Review any host use of homed separately. [Debian](https://security-tracker.debian.org/tracker/CVE-2026-16742) |
+| CVE-2026-54369 | UID and capability probes confirm there is no privileged API identity. Requests invoke no pathname ACL edits. | `libacl1` remains affected. Privileged image reuse needs separate review. [Debian](https://security-tracker.debian.org/tracker/CVE-2026-54369) |
+| CVE-2026-76642 | The optional `mount` command was removed. Privilege escalation is disabled in the tested configuration. | Source-package matches remain. Keep privileged mount helpers and host mounts out. [Debian](https://security-tracker.debian.org/tracker/CVE-2026-76642) |
+| CVE-2026-78408 | `nsenter` is present, but the runtime is non-root with no capabilities and never operates host cgroups. | Root use of the utility remains affected. Prohibit reuse of the API image for host administration. [Debian](https://security-tracker.debian.org/tracker/CVE-2026-78408) |
+| CVE-2026-78409 | `mount` is absent, there are no authorized fstab entries, and the runtime cannot mount. | The affected util-linux source remains in the inventory. Verify no host mount is added. [Debian](https://security-tracker.debian.org/tracker/CVE-2026-78409) |
+| CVE-2026-78410 | `mount` is absent, no fstab entry authorizes these mounts, and the runtime cannot elevate. | No trixie backport is listed. Keep host paths and privileged mount behavior out of the runtime. [Debian](https://security-tracker.debian.org/tracker/CVE-2026-78410) |
+| CVE-2026-9538 | Perl is present, but loading `Archive::Tar` failed. The app never invokes Perl on uploaded content. | Keep the archive module and untrusted archive processing out of the image. [Debian](https://security-tracker.debian.org/tracker/CVE-2026-9538) |
+
+None of these 13 package-level findings has verified remediation. All remain release
+blockers pending fixes or explicit owner disposition of the residual exposure for the
+chosen digest. Removing a command is a verified mitigation for that execution path.
+The earlier Zstandard revision remains installed and is a verified package remediation
+outside this set.
+
 ## Image selection and reproduction
 
 Trivy 0.76.2 used database schema 2, updated `2026-11-25T13:07:24.554567818Z`, downloaded

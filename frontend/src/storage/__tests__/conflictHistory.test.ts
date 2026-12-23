@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto'
+import { TEST_SYNC_GENERATION } from '../../test/syncGeneration'
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { buildConflictExport } from '../../domain/conflictExport'
@@ -54,7 +55,11 @@ async function archive(
   db: RelayNoteRepository,
   remote: ServerNote | null = server(2),
 ) {
-  await db.applyBootstrap(OWNER, { snapshot_sequence: 1, notes: [server(1)] })
+  await db.applyBootstrap(OWNER, {
+    generation: TEST_SYNC_GENERATION,
+    snapshot_sequence: 1,
+    notes: [server(1)],
+  })
   const edit = await db.updateNote(OWNER, NOTE, LOCAL)
   const [frozen] = await db.preparePushBatch(OWNER)
   await db.applyPushResults(
@@ -92,7 +97,11 @@ describe('Conflict history in IndexedDB', () => {
     await db.recordConflict(
       conflict({ userId: OTHER, localTitle: 'Other account' }),
     )
-    await db.applyBootstrap(OWNER, { snapshot_sequence: 3, notes: [server(3)] })
+    await db.applyBootstrap(OWNER, {
+      generation: TEST_SYNC_GENERATION,
+      snapshot_sequence: 3,
+      notes: [server(3)],
+    })
     const history = await db.listConflictHistory(OWNER)
     expect(history).toHaveLength(2)
     expect(
@@ -180,7 +189,11 @@ describe('Conflict history in IndexedDB', () => {
 
   it('blocks restore during an active resolution and allows it after the durable acknowledgment', async () => {
     const db = repository()
-    await db.applyBootstrap(OWNER, { snapshot_sequence: 1, notes: [server(1)] })
+    await db.applyBootstrap(OWNER, {
+      generation: TEST_SYNC_GENERATION,
+      snapshot_sequence: 1,
+      notes: [server(1)],
+    })
     await db.updateNote(OWNER, NOTE, LOCAL)
     const [first] = await db.preparePushBatch(OWNER)
     await db.applyPushResults(

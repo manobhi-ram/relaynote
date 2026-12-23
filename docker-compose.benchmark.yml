@@ -32,11 +32,16 @@ services:
       SECRET_KEY: ${BENCHMARK_SECRET_KEY:?Set BENCHMARK_SECRET_KEY in .env}
       DATABASE_URL: postgresql+psycopg://${BENCHMARK_POSTGRES_USER:-relaynote_benchmark}:${BENCHMARK_POSTGRES_PASSWORD}@benchmark-db:5432/${BENCHMARK_POSTGRES_DB:-relaynote_benchmark}
       ACCESS_TOKEN_EXPIRE_MINUTES: 30
+      SYNC_HISTORY_FILE: /tmp/relaynote-benchmark-history.json
     command:
       - sh
       - -c
       - >-
         alembic upgrade head &&
+        (test -f "$${SYNC_HISTORY_FILE}" ||
+         (python -m app.sync_history_admin initialize &&
+          python -m app.sync_history_admin bind --previous unbound &&
+          python -m app.sync_history_admin activate)) &&
         exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1 --no-access-log
     depends_on:
       benchmark-db:

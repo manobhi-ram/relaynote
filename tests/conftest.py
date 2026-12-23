@@ -1,6 +1,9 @@
 import os
 import secrets
 from collections.abc import Generator
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,11 +16,16 @@ os.environ["ENVIRONMENT"] = "test"
 os.environ["DATABASE_URL"] = "sqlite+pysqlite:///:memory:"
 os.environ.setdefault("SECRET_KEY", secrets.token_urlsafe(48))
 os.environ["ACCESS_TOKEN_EXPIRE_MINUTES"] = "30"
+history_directory = TemporaryDirectory(prefix="relaynote-test-history-")
+history_path = Path(history_directory.name) / "history.json"
+os.environ["SYNC_HISTORY_FILE"] = str(history_path)
+TEST_GENERATION = UUID("31316400-740d-4d32-bfee-9fd68022b9f5")
 
+from app.core.sync_history import GENERATION_HEADER  # noqa: E402
 from app.db.base import Base  # noqa: E402
 from app.db.session import get_db  # noqa: E402
 from app.main import app  # noqa: E402
-from app.models import Note, NoteChange, User  # noqa: E402, F401
+from app.models import Note, NoteChange, SyncGeneration, User  # noqa: E402, F401
 
 test_database_url = os.getenv("TEST_DATABASE_URL", "sqlite+pysqlite://")
 parsed_url = make_url(test_database_url)
@@ -63,13 +71,16 @@ app.dependency_overrides[get_db] = override_get_db
 def reset_database() -> Generator[None, None, None]:
     Base.metadata.drop_all(bind=test_engine)
     Base.metadata.create_all(bind=test_engine)
+    history_path.write_text(f'{{"active":true,"generations":["{TEST_GENERATION}"]}}')
+    with TestingSessionLocal.begin() as session:
+        session.add(SyncGeneration(id=1, generation=TEST_GENERATION))
     yield
     Base.metadata.drop_all(bind=test_engine)
 
 
 @pytest.fixture
 def client() -> Generator[TestClient, None, None]:
-    with TestClient(app) as test_client:
+    with TestClient(app, headers={GENERATION_HEADER: str(TEST_GENERATION)}) as test_client:
         yield test_client
 
 

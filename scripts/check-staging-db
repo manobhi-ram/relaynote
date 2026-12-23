@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+postgres="${RELAYNOTE_STAGING_POSTGRES_IMAGE:-postgres:16-alpine@sha256:1d5b02d3a9941fbd52437db4107f8c52d6297dac553ca1e5c299ebb3756b4857}"
+scope="relaynote-staging-drill-$(openssl rand -hex 6)"
+test_image="${RELAYNOTE_STAGING_TEST_IMAGE:-$scope:test}"
+origin_db=relaynote_staging_test
+restore_db=relaynote_restore_test
+regression_db=relaynote_regression_test
+history_dir=$(mktemp -d)
+chmod 755 "$history_dir"
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+export LAB_MIGRATION_PASSWORD="$(openssl rand -hex 24)"
+export LAB_RUNTIME_PASSWORD="$(openssl rand -hex 24)"
+export SECRET_KEY="$(openssl rand -hex 48)"
+export LAB_ACCOUNT_PASSWORD="$(openssl rand -hex 24)"
+
+cleanup() {
+  docker container rm --force "$scope" >/dev/null 2>&1 || true
+  docker network rm "$scope" >/dev/null 2>&1 || true
+  rm -f -- "$history_dir/history.json" "$history_dir/history.json.lock"
+  rmdir -- "$history_dir"
+  if [[ "$test_image" == "$scope:test" ]]; then
+    docker image rm "$test_image" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [[ "$test_image" == "$scope:test" ]]; then
+  docker build --target test --tag "$test_image" .
+fi
+
+docker network create --internal "$scope" >/dev/null
+docker run -d --name "$scope" --network "$scope" \
+  --tmpfs /var/lib/postgresql/data:uid=70,gid=70,mode=0700 \
+  -e POSTGRES_PASSWORD "$postgres" >/dev/null
+for attempt in {1..30}; do
+  if docker exec "$scope" pg_isready -q -h 127.0.0.1 -U postgres; then break; fi
+  sleep 1
+done
+docker exec "$scope" pg_isready -h 127.0.0.1 -U postgres
+docker exec "$scope" psql -XAt -U postgres -d postgres -c 'SHOW server_version'
+
+admin_psql() {
+  docker exec -i "$scope" psql -X -v ON_ERROR_STOP=1 -U postgres -d "$1"
+}
+
+as_migration() {
+  PGPASSWORD="$LAB_MIGRATION_PASSWORD" docker exec -i -e PGPASSWORD "$scope" \
+    "$@" -h 127.0.0.1 -U relaynote_migration
+}
+
+app_job() {
+  local database=$1 role=$2 password=$3
+  shift 3
+  local dsn="postgresql+psycopg://$role:$password@$scope/$database"
+  local mount_mode="${LAB_HISTORY_MODE:-ro}"
+  local user_args=()
+  if [[ "$mount_mode" == rw ]]; then
+    user_args=(--user "$(id -u):$(id -g)")
+  fi
+  DATABASE_URL="$dsn" TEST_DATABASE_URL="$dsn" ENVIRONMENT=test \
+    docker run --rm -i --network "$scope" -e DATABASE_URL -e TEST_DATABASE_URL \
+      -e ENVIRONMENT -e SECRET_KEY -e LAB_ACCOUNT_PASSWORD -e LAB_OLD_GENERATION \
+      -e SYNC_HISTORY_FILE=/sync-history/history.json \
+      -v "$history_dir:/sync-history:$mount_mode" \
+      ${user_args[@]+"${user_args[@]}"} "$test_image" "$@"
+}
+
+history_job() {
+  local database=$1
+  shift
+  LAB_HISTORY_MODE=rw app_job "$database" relaynote_migration "$LAB_MIGRATION_PASSWORD" \
+    python -m app.sync_history_admin "$@"
+}
+
+admin_psql postgres <ops/postgres/create-roles.sql
+docker exec -i -e LAB_MIGRATION_PASSWORD -e LAB_RUNTIME_PASSWORD "$scope" \
+  psql -X -v ON_ERROR_STOP=1 -U postgres -d postgres <<'SQL'
+\getenv migration_password LAB_MIGRATION_PASSWORD
+\getenv runtime_password LAB_RUNTIME_PASSWORD
+ALTER ROLE relaynote_migration PASSWORD :'migration_password';
+ALTER ROLE relaynote_runtime PASSWORD :'runtime_password';
+SQL
+
+for database in "$origin_db" "$restore_db" "$regression_db"; do
+  docker exec "$scope" createdb -U postgres "$database"
+done
+for database in "$origin_db" "$restore_db"; do
+  admin_psql "$database" <ops/postgres/database-access.sql
+done
+
+if denial=$(app_job "$origin_db" relaynote_runtime "$LAB_RUNTIME_PASSWORD" \
+  alembic upgrade head 2>&1); then
+  echo 'Runtime role unexpectedly ran Alembic against the empty database.' >&2
+  exit 1
+fi
+if [[ "$denial" != *'InsufficientPrivilege'* || "$denial" != *'permission denied for schema public'* ]]; then
+  echo 'Alembic failed for a reason other than the expected schema denial.' >&2
+  exit 1
+fi
+printf '%s\n' 'Runtime Alembic denied: insufficient privilege on schema public.'
+unset denial
+
+app_job "$origin_db" relaynote_migration "$LAB_MIGRATION_PASSWORD" alembic upgrade head
+app_job "$origin_db" relaynote_migration "$LAB_MIGRATION_PASSWORD" alembic check
+as_migration psql -X -v ON_ERROR_STOP=1 -d "$origin_db" <ops/postgres/grant-runtime.sql
+history_job "$origin_db" initialize
+history_job "$origin_db" bind --previous unbound
+history_job "$origin_db" activate
+export LAB_OLD_GENERATION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["generations"][-1])' "$history_dir/history.json")"
+app_job "$origin_db" relaynote_runtime "$LAB_RUNTIME_PASSWORD" \
+  python -m tests.support.staging_db_drill before_backup
+
+as_migration pg_dump --format=custom --no-owner --no-privileges -d "$origin_db" \
+  -f /tmp/relaynote-drill.dump
+app_job "$origin_db" relaynote_runtime "$LAB_RUNTIME_PASSWORD" \
+  python -m tests.support.staging_db_drill after_backup
+history_job "$origin_db" rotate
+app_job "$origin_db" relaynote_runtime "$LAB_RUNTIME_PASSWORD" \
+  python -m tests.support.staging_db_drill startup_closed
+as_migration pg_restore --no-owner --no-privileges --single-transaction \
+  --exit-on-error -d "$restore_db" /tmp/relaynote-drill.dump
+as_migration psql -X -v ON_ERROR_STOP=1 -d "$restore_db" <ops/postgres/grant-runtime.sql
+app_job "$restore_db" relaynote_migration "$LAB_MIGRATION_PASSWORD" alembic check
+history_job "$restore_db" bind --previous "$LAB_OLD_GENERATION"
+history_job "$restore_db" activate
+app_job "$origin_db" relaynote_runtime "$LAB_RUNTIME_PASSWORD" \
+  python -m tests.support.staging_db_drill startup_closed
+app_job "$restore_db" relaynote_runtime "$LAB_RUNTIME_PASSWORD" \
+  python -m tests.support.staging_db_drill restored
+
+if [[ "${RELAYNOTE_RESTORE_ONLY:-0}" != 1 ]]; then
+  app_job "$regression_db" postgres "$POSTGRES_PASSWORD" bash -s <scripts/ci-backend
+fi

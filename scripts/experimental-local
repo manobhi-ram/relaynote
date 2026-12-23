@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# Local-only launcher for the disposable RelayNote experiment.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+repo="$(pwd -P)"
+action=${1:-}
+requested=${2:-}
+if [[ -z "$action" || "$requested" != /* || "$requested" == */ ]]; then
+  echo 'Usage: scripts/experimental-local {init|start|status|stop|resume|destroy|account|tls-check} /absolute/new/directory' >&2
+  exit 2
+fi
+state="$(cd "$(dirname "$requested")" && pwd -P)/$(basename "$requested")"
+if [[ "$state" == "$repo" || "$state" == "$repo/"* || -L "$state" ]]; then
+  echo 'Use a directory outside the repository.' >&2
+  exit 2
+fi
+
+if [[ "$action" == init ]]; then
+  tls_name=${RELAYNOTE_EXPERIMENT_TLS_NAME:-localhost}
+  dns_label='[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?'
+  if [[ ${#tls_name} -gt 253 || ! "$tls_name" =~ ^${dns_label}(\.${dns_label})*$ ]]; then
+    echo 'Use a DNS hostname for RELAYNOTE_EXPERIMENT_TLS_NAME.' >&2
+    exit 2
+  fi
+  mkdir "$state"
+  scope="relaynote-exp-$(openssl rand -hex 6)"
+  printf '%s\n' "$scope" >"$state/scope"
+  mkdir "$state/history" "$state/gateway" "$state/client"
+  chmod 755 "$state/history" "$state/gateway"
+  postgres_password="$(openssl rand -hex 24)"
+  migration_password="$(openssl rand -hex 24)"
+  runtime_password="$(openssl rand -hex 24)"
+  jwt_secret="$(openssl rand -hex 48)"
+  maintenance_secret="$(openssl rand -hex 48)"
+  printf 'POSTGRES_PASSWORD=%s\n' "$postgres_password" >"$state/postgres.env"
+  printf 'LAB_MIGRATION_PASSWORD=%s\nLAB_RUNTIME_PASSWORD=%s\n' \
+    "$migration_password" "$runtime_password" >"$state/roles.env"
+  printf 'DATABASE_URL=postgresql+psycopg://relaynote_runtime:%s@database/relaynote_experiment\nSECRET_KEY=%s\n' \
+    "$runtime_password" "$jwt_secret" >"$state/runtime.env"
+  printf 'DATABASE_URL=postgresql+psycopg://relaynote_migration:%s@database/relaynote_experiment\nSECRET_KEY=%s\n' \
+    "$migration_password" "$maintenance_secret" >"$state/migration.env"
+
+  openssl req -x509 -newkey rsa:2048 -nodes -days 7 -sha256 \
+    -subj '/CN=RelayNote local experimental CA' -keyout "$state/ca.key" \
+    -out "$state/gateway/client-ca.crt" 2>"$state/pki.log"
+  printf 'subjectAltName=DNS:localhost,IP:127.0.0.1,DNS:%s\nextendedKeyUsage=serverAuth\n' \
+    "$tls_name" >"$state/server.ext"
+  printf 'extendedKeyUsage=clientAuth\n' >"$state/client.ext"
+  for identity in server client; do
+    folder="$state/client"
+    if [[ "$identity" == server ]]; then folder="$state/gateway"; fi
+    openssl req -new -newkey rsa:2048 -nodes -subj "/CN=relaynote-$identity" \
+      -keyout "$folder/$identity.key" -out "$state/$identity.csr" 2>>"$state/pki.log"
+    openssl x509 -req -days 2 -sha256 -CA "$state/gateway/client-ca.crt" \
+      -CAkey "$state/ca.key" -CAserial "$state/ca.srl" -CAcreateserial \
+      -in "$state/$identity.csr" -extfile "$state/$identity.ext" \
+      -out "$folder/$identity.crt" 2>>"$state/pki.log"
+  done
+  chmod 644 "$state/gateway/server.crt" "$state/gateway/server.key" "$state/gateway/client-ca.crt"
+  printf 'Experiment credentials and TLS identities created in %s\n' "$state"
+  exit
+fi
+
+scope="$(cat "$state/scope")"
+[[ "$scope" =~ ^relaynote-exp-[a-f0-9]{12}$ ]] || exit 2
+export RELAYNOTE_EXPERIMENT_DIR="$state"
+export RELAYNOTE_EXPERIMENT_DB_NETWORK="$scope-db"
+export RELAYNOTE_OPERATOR_UID="$(id -u)" RELAYNOTE_OPERATOR_GID="$(id -g)"
+port=${RELAYNOTE_EXPERIMENT_PORT:-8443}
+db="$scope-postgres"
+postgres=relaynote-experimental-postgres:local
+compose() {
+  docker compose --env-file /dev/null -p "$scope" -f docker-compose.experimental.yml "$@"
+}
+maintenance() {
+  compose --profile maintenance run --rm --no-deps maintenance "$@"
+}
+wait_db() {
+  for attempt in {1..45}; do
+    if docker exec "$db" pg_isready -q -h 127.0.0.1 -U postgres; then return; fi
+    sleep 1
+  done
+  echo 'Disposable PostgreSQL did not become ready.' >&2
+  return 1
+}
+tls_request() {
+  curl --noproxy '*' --silent --show-error --max-time 10 \
+    --cacert "$state/gateway/client-ca.crt" --cert "$state/client/client.crt" \
+    --key "$state/client/client.key" "$@"
+}
+
+case "$action" in
+  start)
+    compose config --quiet
+    docker build -f ops/experimental/Postgres.Dockerfile -t "$postgres" .
+    compose build api gateway
+    docker network create --internal "$scope-db" >/dev/null
+    docker volume create "$scope-data" >/dev/null
+    docker run -d --name "$db" --network "$scope-db" --network-alias database \
+      --cpus 1 --memory 512m --pids-limit 100 --shm-size 64m --restart no \
+      --cap-drop ALL --security-opt no-new-privileges:true \
+      --log-driver json-file --log-opt max-size=5m --log-opt max-file=2 \
+      --env-file "$state/postgres.env" -e POSTGRES_DB=relaynote_experiment \
+      -v "$scope-data:/var/lib/postgresql/data" "$postgres" \
+      -c max_connections=30 -c shared_buffers=64MB -c log_statement=none -c log_min_error_statement=panic \
+      >/dev/null
+    wait_db
+    docker exec -i "$db" psql -X -U postgres <ops/postgres/create-roles.sql
+    # Role passwords enter psql over stdin and are never command arguments.
+    {
+      . "$state/roles.env"
+      printf "ALTER ROLE relaynote_migration PASSWORD '%s';\n" "$LAB_MIGRATION_PASSWORD"
+      printf "ALTER ROLE relaynote_runtime PASSWORD '%s';\n" "$LAB_RUNTIME_PASSWORD"
+    } | docker exec -i "$db" psql -X -v ON_ERROR_STOP=1 -U postgres
+    docker exec -i "$db" psql -X -U postgres -d relaynote_experiment <ops/postgres/database-access.sql
+    maintenance alembic upgrade head
+    maintenance alembic check
+    (
+      . "$state/roles.env"
+      export PGPASSWORD="$LAB_MIGRATION_PASSWORD"
+      docker exec -i -e PGPASSWORD "$db" psql -h 127.0.0.1 -X -U relaynote_migration \
+        -d relaynote_experiment <ops/postgres/grant-runtime.sql
+    )
+    maintenance python -m app.sync_history_admin initialize
+    maintenance python -m app.sync_history_admin bind --previous unbound
+    maintenance python -m app.sync_history_admin activate
+    compose up -d --no-build --wait --wait-timeout 240 api gateway
+    ;;
+  status)
+    compose ps
+    docker inspect --format 'postgres state={{.State.Status}} restarts={{.RestartCount}}' "$db"
+    ;;
+  stop)
+    compose stop gateway api
+    docker stop --time 25 "$db"
+    ;;
+  resume)
+    docker start "$db"
+    wait_db
+    compose up -d --no-build --wait --wait-timeout 240 api gateway
+    ;;
+  destroy)
+    compose down --timeout 25
+    if docker container inspect "$db" >/dev/null 2>&1; then
+      docker stop --time 25 "$db" >/dev/null
+      docker container rm "$db" >/dev/null
+    fi
+    if docker volume inspect "$scope-data" >/dev/null 2>&1; then docker volume rm "$scope-data"; fi
+    if docker network inspect "$scope-db" >/dev/null 2>&1; then docker network rm "$scope-db"; fi
+    rm -f -- "$state"/{postgres.env,roles.env,runtime.env,migration.env,ca.key,ca.srl,pki.log,server.ext,server.csr,client.ext,client.csr} \
+      "$state/gateway/"{server.crt,server.key,client-ca.crt} "$state/client/"{client.crt,client.key} \
+      "$state/history/"{history.json,history.json.lock}
+    rmdir -- "$state/gateway" "$state/client" "$state/history"
+    rm -- "$state/scope"
+    rmdir -- "$state"
+    ;;
+  account)
+    maintenance python -m app.provision_experimental_user "${@:3}"
+    ;;
+  tls-check)
+    base="https://127.0.0.1:$port"
+    for path in / /ready /api/v1/sync/bootstrap; do
+      code="$(curl --noproxy '*' -sS --max-time 10 --cacert "$state/gateway/client-ca.crt" \
+        -o /dev/null -w '%{http_code}' "$base$path")"
+      [[ "$code" == 400 ]]
+    done
+    tls_request --fail "$base/ready"
+    printf '\nUnauthenticated static, readiness and API routes rejected at the TLS gateway.\n'
+    ;;
+  *)
+    echo 'Unknown operation.' >&2
+    exit 2
+    ;;
+esac

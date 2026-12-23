@@ -1,8 +1,20 @@
 # Synchronization protocol
 
-RelayNote Phase 2B supports consistent bootstrap, metadata-only incremental pull, and version-aware
-idempotent batched push. It does not implement automatic conflict resolution, history purging, or a
-frontend.
+RelayNote uses consistent bootstrap, metadata-only pull and idempotent batched push.
+
+## History generation
+
+Bootstrap returns the authoritative `generation`. Persist it with the cursor and pass that
+UUID as `X-RelayNote-Sync-Generation` on pull, push and every note route, including hydration
+and legacy note mutations. Bearer authentication remains required. Missing or malformed
+headers return `428 sync_generation_required`. Stale headers return
+`409 sync_generation_mismatch` with the server `generation` in `detail`. Never adopt it
+for an old queue or cursor.
+
+`POST /api/v1/sync/recovery/receipts` accepts 1–50 push operation envelopes with the
+current generation. It returns `{"receipts":[...]}` for exact owner and payload matches.
+It writes nothing and allocates no sequences. Omitted results remain uncertain.
+[Recovery runbook](restore-generation.md)
 
 ## Chosen event strategy
 
@@ -34,6 +46,7 @@ Example response:
 
 ```json
 {
+  "generation": "31316400-740d-4d32-bfee-9fd68022b9f5",
   "snapshot_sequence": 42,
   "notes": [
     {
@@ -67,6 +80,7 @@ First page:
 ```http
 GET /api/v1/sync/changes?after_sequence=10&limit=50
 Authorization: Bearer <access-token>
+X-RelayNote-Sync-Generation: 31316400-740d-4d32-bfee-9fd68022b9f5
 ```
 
 Example response:
@@ -125,6 +139,7 @@ Semantics:
 ```http
 POST /api/v1/sync/push
 Authorization: Bearer <access-token>
+X-RelayNote-Sync-Generation: 31316400-740d-4d32-bfee-9fd68022b9f5
 Content-Type: application/json
 ```
 

@@ -3,6 +3,7 @@ import {
   InvalidApiResponseError,
   SessionInvalidError,
   SyncCursorExpiredError,
+  SyncRecoveryRequiredError,
   type NoteChange,
   type PullPage,
   type RelayNoteApiClient,
@@ -91,10 +92,28 @@ export class PullSyncController {
       abort.signal,
       () => this.pull(session, abort.signal),
     )
-      .catch((error: unknown) => {
+      .catch(async (error: unknown) => {
         if (!this.isCurrent(session, abort.signal)) return
         if (error instanceof SessionInvalidError) {
           this.options.onSessionInvalid?.()
+          return
+        }
+        if (error instanceof SyncRecoveryRequiredError) {
+          const current = await this.options.repository.getSyncState(
+            session.userId,
+          )
+          await this.options.repository.requireSyncRecovery(
+            session.userId,
+            current?.generation,
+            error.serverGeneration,
+          )
+          if (!this.isCurrent(session, abort.signal)) return
+          await this.options.onLocalStateChanged?.(session)
+          this.publish({
+            phase: 'error',
+            errorCode: error.code,
+            message: error.message,
+          })
           return
         }
         if (!this.isOnline()) {
@@ -152,6 +171,7 @@ export class PullSyncController {
       this.options
     let state = await repository.getSyncState(session.userId)
     if (!state?.bootstrapComplete || !this.isCurrent(session, signal)) return
+    const generation = await repository.requireSyncGeneration(session.userId)
     this.publish({
       phase: 'syncing',
       message: null,
@@ -179,6 +199,7 @@ export class PullSyncController {
               }),
             },
             deadline,
+            generation,
           ),
         )
       } catch (error) {
@@ -202,7 +223,12 @@ export class PullSyncController {
           })
         return
       }
-      const projections = await this.hydrate(session, signal, page.changes)
+      const projections = await this.hydrate(
+        session,
+        signal,
+        page.changes,
+        generation,
+      )
       if (!this.isCurrent(session, signal)) return
       if (projections.length > 0) await beforeApply?.()
       if (!this.isCurrent(session, signal)) return
@@ -224,6 +250,7 @@ export class PullSyncController {
     session: AuthSession,
     signal: AbortSignal,
     changes: NoteChange[],
+    generation: string,
   ): Promise<RemoteNoteProjection[]> {
     const latest = new Map<string, NoteChange>()
     for (const change of changes) latest.set(change.note_id, change)
@@ -252,6 +279,7 @@ export class PullSyncController {
                 session.accessToken,
                 change.note_id,
                 deadline,
+                generation,
               ),
             )
             if (

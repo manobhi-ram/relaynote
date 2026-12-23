@@ -12,6 +12,7 @@ export interface ServerNote {
 }
 
 export interface BootstrapSnapshot {
+  generation: string
   snapshot_sequence: number
   notes: ServerNote[]
 }
@@ -89,6 +90,8 @@ export interface PendingOperationRecord {
   createdAt: string
   updatedAt: string
   submittedAt?: string
+  /** History in which this payload was first sent. */
+  generation?: string
   attemptCount?: number
   lastAttemptAt?: string
   completedAt?: string
@@ -104,6 +107,15 @@ export interface SyncStateRecord {
   pinnedSnapshotSequence: number | null
   updatedAt: string
   lastPullCompletedAt?: string
+  /** Missing for workspaces created before the protocol upgrade. */
+  generation?: string
+  recoveryRequired?: { serverGeneration?: string }
+}
+
+export function needsSyncRecovery(state: SyncStateRecord | undefined): boolean {
+  return Boolean(
+    state?.bootstrapComplete && (!state.generation || state.recoveryRequired),
+  )
 }
 
 export interface ConflictRecord {

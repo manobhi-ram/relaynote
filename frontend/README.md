@@ -72,6 +72,10 @@ export DATABASE_URL="postgresql+psycopg://relaynote:${POSTGRES_PASSWORD}@127.0.0
 export ENVIRONMENT=development
 docker compose -p relaynote_history_e2e up -d --wait db
 .venv/bin/alembic upgrade head
+export SYNC_HISTORY_FILE="$(mktemp -d)/history.json"
+.venv/bin/python -m app.sync_history_admin initialize
+.venv/bin/python -m app.sync_history_admin bind --previous unbound
+.venv/bin/python -m app.sync_history_admin activate
 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 58000 --no-access-log
 ```
 
@@ -211,3 +215,10 @@ needs. History stays in this browser. Downloaded JSON can contain private note t
 
 See [Conflict history and recovery](../docs/conflict-recovery.md) for the export format and
 browser-storage limitations.
+
+## Database restore recovery
+
+If RelayNote reports **Recovery required**, keep the browser workspace intact and download
+the recovery bundle before reconciliation. Close older RelayNote tabs when upgrading
+IndexedDB. The optional receipt check reads the current timeline without replaying old
+operations. [Recovery runbook](../docs/restore-generation.md#browser-evidence-and-manual-recovery)

@@ -23,6 +23,9 @@ import {
   type ConflictHistoryEntry,
 } from '../domain/conflictHistory'
 import type { PullPage } from '../api/contracts'
+import { isSyncGeneration } from '../api/client'
+import { SyncRecoveryRequiredError } from '../api/errors'
+import { needsSyncRecovery } from '../domain/models'
 import {
   DEFAULT_RELAYNOTE_DB_NAME,
   RELAYNOTE_DB_VERSION,
@@ -71,6 +74,13 @@ export interface PushApplySummary {
   conflicts: number
   notFound: number
   affectedNoteIds: string[]
+}
+
+export interface SyncRecoveryEvidence {
+  state: SyncStateRecord
+  notes: LocalNoteRecord[]
+  operations: PendingOperationRecord[]
+  conflicts: ConflictRecord[]
 }
 
 export class LocalNoteNotFoundError extends Error {
@@ -297,6 +307,7 @@ function verifyPullPosition(
   actual: SyncStateRecord | undefined,
   expected: SyncStateRecord,
 ): void {
+  assertSyncHistory(actual, expected.generation)
   if (
     !actual?.bootstrapComplete ||
     actual.cursor !== expected.cursor ||
@@ -304,6 +315,16 @@ function verifyPullPosition(
   )
     throw new OperationIntegrityError(
       'The local pull position changed before commit.',
+    )
+}
+
+function assertSyncHistory(
+  state: SyncStateRecord | undefined,
+  expected?: string,
+): void {
+  if (needsSyncRecovery(state) || (expected && state?.generation !== expected))
+    throw new SyncRecoveryRequiredError(
+      state?.recoveryRequired?.serverGeneration,
     )
 }
 
@@ -346,6 +367,7 @@ function sameFrozenPayload(
     stored.operationId === frozen.operationId &&
     stored.noteId === frozen.noteId &&
     stored.type === frozen.type &&
+    stored.generation === frozen.generation &&
     stored.baseVersion === frozen.baseVersion &&
     stored.title === frozen.title &&
     stored.content === frozen.content &&
@@ -469,6 +491,10 @@ export class RelayNoteRepository {
               })()
             }
           },
+          blocking: (_current, _next, event) => {
+            ;(event.target as IDBDatabase).close()
+            this.databasePromise = null
+          },
         },
       )
     }
@@ -525,6 +551,54 @@ export class RelayNoteRepository {
 
   async getSyncState(userId: string): Promise<SyncStateRecord | undefined> {
     return (await this.database()).get('syncStates', userId)
+  }
+
+  async requireSyncGeneration(userId: string): Promise<string> {
+    const state = await this.getSyncState(userId)
+    assertSyncHistory(state)
+    if (!state?.generation) throw new SyncRecoveryRequiredError()
+    return state.generation
+  }
+
+  async requireSyncRecovery(
+    userId: string,
+    expected: string | undefined,
+    serverGeneration?: string,
+  ): Promise<void> {
+    const transaction = (await this.database()).transaction(
+      'syncStates',
+      'readwrite',
+    )
+    const state = await transaction.store.get(userId)
+    if (state?.bootstrapComplete && state.generation === expected) {
+      await transaction.store.put({
+        ...state,
+        recoveryRequired: {
+          serverGeneration:
+            serverGeneration ?? state.recoveryRequired?.serverGeneration,
+        },
+      })
+    }
+    await transaction.done
+  }
+
+  async readSyncRecovery(userId: string): Promise<SyncRecoveryEvidence> {
+    const transaction = (await this.database()).transaction(
+      ['syncStates', 'notes', 'operations', 'conflicts'],
+      'readonly',
+    )
+    const [state, notes, operations, conflicts] = await Promise.all([
+      transaction.objectStore('syncStates').get(userId),
+      transaction.objectStore('notes').index('by-user').getAll(userId),
+      transaction.objectStore('operations').index('by-user').getAll(userId),
+      transaction.objectStore('conflicts').index('by-user').getAll(userId),
+    ])
+    await transaction.done
+    if (!state || !needsSyncRecovery(state))
+      throw new OperationIntegrityError(
+        'This workspace is not awaiting synchronization recovery.',
+      )
+    return { state, notes, operations, conflicts }
   }
 
   async getNote(
@@ -704,8 +778,12 @@ export class RelayNoteRepository {
     conflictIds: string[],
   ): Promise<void> {
     const database = await this.database()
-    const tx = database.transaction(['conflicts', 'operations'], 'readwrite')
+    const tx = database.transaction(
+      ['conflicts', 'operations', 'syncStates'],
+      'readwrite',
+    )
     try {
+      assertSyncHistory(await tx.objectStore('syncStates').get(userId))
       const conflicts = tx.objectStore('conflicts')
       const operations = tx.objectStore('operations')
       const [records, queue] = await Promise.all([
@@ -800,11 +878,15 @@ export class RelayNoteRepository {
     action: ResolutionAction,
   ): Promise<{ operation?: PendingOperationRecord }> {
     const db = await this.database()
-    const tx = db.transaction(['notes', 'operations', 'conflicts'], 'readwrite')
+    const tx = db.transaction(
+      ['notes', 'operations', 'conflicts', 'syncStates'],
+      'readwrite',
+    )
     const notes = tx.objectStore('notes')
     const operations = tx.objectStore('operations')
     const conflicts = tx.objectStore('conflicts')
     try {
+      assertSyncHistory(await tx.objectStore('syncStates').get(userId))
       const root = await conflicts.get([userId, reviewed.conflict.conflictId])
       if (
         !root ||
@@ -1216,8 +1298,14 @@ export class RelayNoteRepository {
     operationId: string,
   ): Promise<PendingOperationRecord> {
     const database = await this.database()
-    const transaction = database.transaction('operations', 'readwrite')
-    const operation = await transaction.store.get([userId, operationId])
+    const transaction = database.transaction(
+      ['operations', 'syncStates'],
+      'readwrite',
+    )
+    const state = await transaction.objectStore('syncStates').get(userId)
+    assertSyncHistory(state)
+    const operations = transaction.objectStore('operations')
+    const operation = await operations.get([userId, operationId])
     if (!operation || !queuedOperation(operation)) {
       transaction.abort()
       try {
@@ -1249,11 +1337,12 @@ export class RelayNoteRepository {
     const submitted = {
       ...operation,
       status: 'submitted' as const,
+      ...(state?.generation && { generation: state.generation }),
       submittedAt,
       lastAttemptAt: submittedAt,
       attemptCount: (operation.attemptCount ?? 0) + 1,
     }
-    await transaction.store.put(submitted)
+    await operations.put(submitted)
     await transaction.done
     return submitted
   }
@@ -1261,16 +1350,21 @@ export class RelayNoteRepository {
   async preparePushBatch(
     userId: string,
     limit = 50,
+    expectedGeneration?: string,
   ): Promise<PendingOperationRecord[]> {
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) {
       throw new RangeError('Push batch limit must be between 1 and 50')
     }
     const database = await this.database()
-    const transaction = database.transaction('operations', 'readwrite')
+    const transaction = database.transaction(
+      ['operations', 'syncStates'],
+      'readwrite',
+    )
+    const operationStore = transaction.objectStore('operations')
     try {
-      const operations = (
-        await transaction.store.index('by-user').getAll(userId)
-      )
+      const state = await transaction.objectStore('syncStates').get(userId)
+      assertSyncHistory(state, expectedGeneration)
+      const operations = (await operationStore.index('by-user').getAll(userId))
         .filter(queuedOperation)
         .sort(operationOrder)
       const submittedNotes = new Set(
@@ -1297,15 +1391,23 @@ export class RelayNoteRepository {
           continue
         }
         assertReadyOperation(operation)
+        if (
+          state?.generation &&
+          operation.status === 'submitted' &&
+          operation.generation !== state.generation
+        )
+          throw new SyncRecoveryRequiredError()
         seenNoteIds.add(operation.noteId)
         const submitted: PendingOperationRecord = {
           ...operation,
           status: 'submitted',
+          ...(operation.status === 'draft' &&
+            state?.generation && { generation: state.generation }),
           submittedAt: operation.submittedAt ?? attemptedAt,
           lastAttemptAt: attemptedAt,
           attemptCount: (operation.attemptCount ?? 0) + 1,
         }
-        await transaction.store.put(submitted)
+        await operationStore.put(submitted)
         selected.push(submitted)
         if (selected.length === limit) break
       }
@@ -1354,7 +1456,7 @@ export class RelayNoteRepository {
 
     const database = await this.database()
     const transaction = database.transaction(
-      ['notes', 'operations', 'conflicts'],
+      ['notes', 'operations', 'conflicts', 'syncStates'],
       'readwrite',
     )
     const noteStore = transaction.objectStore('notes')
@@ -1367,6 +1469,15 @@ export class RelayNoteRepository {
     const completedAt = this.now()
 
     try {
+      const state = await transaction.objectStore('syncStates').get(userId)
+      assertSyncHistory(state, frozenBatch[0]?.generation)
+      if (
+        state?.bootstrapComplete &&
+        frozenBatch.some(
+          (operation) => operation.generation !== state.generation,
+        )
+      )
+        throw new SyncRecoveryRequiredError()
       for (const [index, frozen] of frozenBatch.entries()) {
         const result = results[index]
         if (!result) {
@@ -1747,6 +1858,7 @@ export class RelayNoteRepository {
     expected?: SyncStateRecord,
   ): Promise<void> {
     if (
+      !isSyncGeneration(snapshot.generation) ||
       !Number.isSafeInteger(snapshot.snapshot_sequence) ||
       snapshot.snapshot_sequence < 0
     ) {
@@ -1766,8 +1878,21 @@ export class RelayNoteRepository {
       'readwrite',
     )
     try {
-      const current = await transaction.objectStore('syncStates').get(userId)
+      const states = transaction.objectStore('syncStates')
+      const current = await states.get(userId)
       if (expected) verifyPullPosition(current, expected)
+      if (
+        current?.bootstrapComplete &&
+        current.generation !== snapshot.generation
+      ) {
+        await states.put({
+          ...current,
+          recoveryRequired: { serverGeneration: snapshot.generation },
+        })
+        await transaction.done
+        throw new SyncRecoveryRequiredError(snapshot.generation)
+      }
+      assertSyncHistory(current)
       if (current && snapshot.snapshot_sequence < current.cursor) {
         throw new OperationIntegrityError(
           'A bootstrap snapshot cannot move the cursor backward.',
@@ -1941,6 +2066,7 @@ export class RelayNoteRepository {
     this.beforeBootstrapCommit?.()
     await transaction.objectStore('syncStates').put({
       userId,
+      generation: snapshot.generation,
       cursor: snapshot.snapshot_sequence,
       bootstrapComplete: true,
       pinnedAfterSequence: null,

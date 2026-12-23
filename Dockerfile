@@ -10,9 +10,13 @@ RUN groupadd --system relaynote \
     && useradd --system --gid relaynote --home-dir /app relaynote \
     && chown relaynote:relaynote /app
 
-# Debian DSA-6657-1 is newer than the pinned base image.
+# Apply Debian security updates newer than the pinned base digest.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libzstd1=1.5.7+dfsg-1+deb13u1 \
+    && apt-get install -y --no-install-recommends \
+        libzstd1=1.5.7+dfsg-1+deb13u1 \
+        libssl3t64=3.5.10-1~deb13u1 \
+        openssl=3.5.10-1~deb13u1 \
+        openssl-provider-legacy=3.5.10-1~deb13u1 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements/runtime.txt ./requirements/runtime.txt
@@ -46,7 +50,14 @@ FROM base AS runtime
 
 # The API does not mount filesystems. Retain the Debian libraries used by
 # other packages while removing the optional mount commands from the runtime.
-RUN apt-get purge -y mount \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libc-bin=2.41-12+deb13u6 \
+        libc6=2.41-12+deb13u6 \
+        login.defs=1:4.17.5-0+deb13u1 \
+        passwd=1:4.17.5-0+deb13u1 \
+    && apt-get purge -y mount \
+    && rm -rf /var/lib/apt/lists/* \
     && python -m pip uninstall --yes pip
 
 USER relaynote

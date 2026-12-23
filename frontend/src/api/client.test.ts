@@ -1,3 +1,4 @@
+import { TEST_SYNC_GENERATION } from '../test/syncGeneration'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { RelayNoteApiClient } from './client'
@@ -149,6 +150,7 @@ describe('RelayNoteApiClient', () => {
   it('validates and returns the exact bootstrap snapshot', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse({
+        generation: TEST_SYNC_GENERATION,
         snapshot_sequence: 17,
         notes: [
           {
@@ -165,6 +167,7 @@ describe('RelayNoteApiClient', () => {
     const client = new RelayNoteApiClient({ fetchImplementation: fetchMock })
 
     await expect(client.bootstrap('secret-token')).resolves.toMatchObject({
+      generation: TEST_SYNC_GENERATION,
       snapshot_sequence: 17,
       notes: [{ id: NOTE_ID, version: 3 }],
     })
@@ -218,6 +221,7 @@ describe('RelayNoteApiClient', () => {
 
   it('rejects malformed or duplicate bootstrap data before persistence sees it', async () => {
     const malformed = {
+      generation: TEST_SYNC_GENERATION,
       snapshot_sequence: 2,
       notes: [
         {

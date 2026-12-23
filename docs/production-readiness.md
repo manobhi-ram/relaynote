@@ -8,7 +8,7 @@ and [deployment architecture](deployment-architecture.md). Current evidence is r
 
 | Stage | Required evidence |
 | --- | --- |
-| Private staging | Hosted `RelayNote required checks` green for the release SHA. Resolve blocking image findings or record justified owner acceptance for that digest. Verify separate runtime and migration roles, environment secrets, private HTTPS ingress, same-origin routing, redacted monitoring, and a staging backup and restore drill. |
+| Private staging | Hosted `RelayNote required checks` green for the release SHA. Resolve blocking image findings or record justified owner acceptance for that digest. Verify separate runtime and migration roles, environment secrets, private HTTPS ingress, same-origin routing, redacted monitoring, and a staging backup and restore drill. Rehearse the generation cutover, replica draining and stale-client handling before admitting recovered traffic. [Phase 4B-0 preparation](staging-preparation.md) |
 | Public signup | Enforce and exercise auth, registration, API, owner storage and connection quotas. Verify native Safari, accessibility, redacted telemetry and incident procedures. Test client recovery from database rewind and publish account deletion and retention behavior. Define ownership for patching, alerts, backups and restore. |
 | Every deployment | Scan current dependencies and image, verify restore point and compatibility of old/new app builds, run a single migration job, wait for readiness, and smoke-test registration/login, bootstrap, offline push, pull, and replay using synthetic accounts. Validate TLS, CSP, caching and quota behavior at the actual ingress. |
 
@@ -22,8 +22,8 @@ and [deployment architecture](deployment-architecture.md). Current evidence is r
 | Credentials and source transfer | CI credentials are generated for each isolated database. Application and deployment credentials stay in environment-specific secret stores. | Review redacted history scans and configure separate runtime, migration and signing credentials before source transfer or staging, as applicable. |
 | Ingress and access | Local readiness only. Provider TLS, ingress allowlist, trusted forwarding and redacted monitoring are pending. | Staging needs private access and tested readiness plus alerting. |
 | Login and registration abuse | Body size is bounded. Login and registration still require tested account, IP and connection limits. | Keep staging behind a private ingress and restrict signup. Public signup remains blocked until limits and 429 behavior are tested. |
-| Database privileges | Development uses one PostgreSQL role. | Staging requires a DML-only runtime role and separate migration ownership. Test grants with real push and pull traffic and prove runtime DDL is denied. |
-| Rewind and browser recovery | Synthetic PostgreSQL restore preserved stored sync data. Rewinding a live database still needs an explicit recovery protocol and a drill with offline clients. | Public blocker. In private staging, keep ingress closed after a rewind until recovery is assessed. |
+| Database privileges | Reference migration and runtime roles with explicit grants are available in [ops/postgres](../ops/postgres). The disposable staging drill exercises both connections. | Verify the provider's actual grants, network rules and secret separation before any staging traffic. |
+| Rewind and browser recovery | The local generation fence rejects reused cursor and version numbers after a controlled restore. Acknowledged writes can still be absent from the recovered database. [Restore drill and recovery proposal](staging-preparation.md#restore-behavior-and-recovery-gate) | Keep staging blocked. Verify the external ledger and recovery workflow on the target platform before staging. [Generation runbook](restore-generation.md) |
 
 ## Retention and deletion
 
@@ -99,3 +99,25 @@ queues or replacing workspaces wholesale can lose or duplicate edits.
   preserve redacted evidence, and assess which sessions or data were affected. Rotate the JWT
   signing key to invalidate all bearer sessions if necessary. For verified data impact, use
   the approved communication process. Validate recovery before reopening writes.
+
+## Private experimental deployment
+
+Phase 4B-2A prepares a synthetic-data, single-replica experiment with a loopback
+mTLS gateway and isolated PostgreSQL. Production staging and public signup
+remain NO-GO. External tester access requires separate approval, exact-image
+security review, private-route verification, and an operator rehearsal for
+generation rotation and credential cleanup. [Experimental deployment](experimental-deployment.md)
+· [Runbook](experimental-runbook.md) · [Security gates](experimental-security.md)
+
+### Private device qualification
+
+Phase 4B-2B prepares raw private TCP forwarding to the loopback mTLS gateway.
+A local raw TCP probe checks the original TLS handshake without enabling a
+tailnet route. Private device activation remains NO-GO pending a clean full
+browser run and owner approval of the host, test devices, access window and
+residual findings. The first approved session must verify real access denial,
+certificate enrollment and revocation, and the current generation on both
+the Mac and iPhone. Production staging continues to use its separate release
+gates.
+[Device acceptance](experimental-runbook.md#mac-and-iphone-acceptance-after-approval)
+· [Database image qualification](experimental-security.md#phase-4b-2b-database-qualification)

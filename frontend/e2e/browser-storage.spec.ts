@@ -1,3 +1,4 @@
+import { TEST_SYNC_GENERATION } from '../src/test/syncGeneration'
 import { randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
 
@@ -17,7 +18,7 @@ test('a failed IndexedDB pull rolls back its note and pinned cursor together', a
 }) => {
   await page.goto('/')
   const state = await page.evaluate(
-    async ({ module, fixture, owner, dbName }) => {
+    async ({ module, fixture, owner, dbName, generation }) => {
       const { RelayNoteRepository } = (await import(
         module
       )) as typeof import('../src/storage/repository')
@@ -29,6 +30,7 @@ test('a failed IndexedDB pull rolls back its note and pinned cursor together', a
         },
       })
       await repository.applyBootstrap(owner, {
+        generation,
         snapshot_sequence: 1,
         notes: [fixture],
       })
@@ -75,6 +77,7 @@ test('a failed IndexedDB pull rolls back its note and pinned cursor together', a
       fixture,
       owner: randomUUID(),
       dbName: randomUUID(),
+      generation: TEST_SYNC_GENERATION,
     },
   )
   expect(state.failure).toBe('Injected browser commit failure')
@@ -186,30 +189,35 @@ test('two tabs can reserve only one resolution and keep the local edit recoverab
     fixture,
     owner: randomUUID(),
     dbName: randomUUID(),
+    generation: TEST_SYNC_GENERATION,
   }
-  await page.evaluate(async ({ module, fixture, owner, dbName }) => {
-    const { RelayNoteRepository } = (await import(
-      module
-    )) as typeof import('../src/storage/repository')
-    const repository = new RelayNoteRepository({ dbName })
-    await repository.applyBootstrap(owner, {
-      snapshot_sequence: 1,
-      notes: [fixture],
-    })
-    const operationId = crypto.randomUUID()
-    await repository.recordConflict({
-      userId: owner,
-      noteId: fixture.id,
-      operationId,
-      conflictId: operationId,
-      kind: 'version_conflict',
-      baseVersion: 1,
-      observedVersion: 2,
-      localContent: 'Preserved evidence',
-      createdAt: fixture.updated_at,
-      resolvedAt: null,
-    })
-  }, args)
+  await page.evaluate(
+    async ({ module, fixture, owner, dbName, generation }) => {
+      const { RelayNoteRepository } = (await import(
+        module
+      )) as typeof import('../src/storage/repository')
+      const repository = new RelayNoteRepository({ dbName })
+      await repository.applyBootstrap(owner, {
+        generation,
+        snapshot_sequence: 1,
+        notes: [fixture],
+      })
+      const operationId = crypto.randomUUID()
+      await repository.recordConflict({
+        userId: owner,
+        noteId: fixture.id,
+        operationId,
+        conflictId: operationId,
+        kind: 'version_conflict',
+        baseVersion: 1,
+        observedVersion: 2,
+        localContent: 'Preserved evidence',
+        createdAt: fixture.updated_at,
+        resolvedAt: null,
+      })
+    },
+    args,
+  )
   const attempts = await Promise.all(
     [page, other].map((tab) =>
       tab.evaluate(async ({ module, fixture, owner, dbName }) => {

@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import List, Literal, Optional, Tuple
 from uuid import UUID
@@ -218,11 +219,15 @@ def process_operation(
     db: Session,
     owner_id: UUID,
     operation: PushOperation,
+    *,
+    verify_history: Optional[Callable[[], None]] = None,
 ) -> PushOperationResult:
     """Process one durable result and commit exactly one operation transaction."""
 
     fingerprint = operation_fingerprint(operation)
     try:
+        if verify_history is not None:
+            verify_history()
         lock_user_change_stream(db, owner_id)
         existing = db.scalar(
             select(SyncOperation).where(
@@ -258,10 +263,38 @@ def process_operation(
         raise
 
 
-def push_batch(db: Session, owner_id: UUID, payload: PushRequest) -> PushResponse:
+def push_batch(
+    db: Session,
+    owner_id: UUID,
+    payload: PushRequest,
+    *,
+    verify_history: Optional[Callable[[], None]] = None,
+) -> PushResponse:
     """Process validated operations in order with one independent transaction each."""
 
     results: List[PushOperationResult] = []
     for operation in payload.operations:
-        results.append(process_operation(db, owner_id, operation))
+        if verify_history is None:
+            result = process_operation(db, owner_id, operation)
+        else:
+            result = process_operation(db, owner_id, operation, verify_history=verify_history)
+        results.append(result)
     return PushResponse(results=results)
+
+
+def surviving_receipts(
+    db: Session, owner_id: UUID, payload: PushRequest
+) -> List[PushOperationResult]:
+    operations = {operation.operation_id: operation for operation in payload.operations}
+    records = db.scalars(
+        select(SyncOperation).where(
+            SyncOperation.owner_id == owner_id, SyncOperation.operation_id.in_(operations)
+        )
+    )
+    return [
+        _result_from_record(record, replayed=True)
+        for record in records
+        if hmac.compare_digest(
+            record.request_fingerprint, operation_fingerprint(operations[record.operation_id])
+        )
+    ]

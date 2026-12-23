@@ -253,11 +253,29 @@ python3 -c 'import secrets; print(secrets.token_urlsafe(48))'
 Run the generator twice: use one value for `SECRET_KEY` and one for `POSTGRES_PASSWORD`. Edit
 `.env`, replace both placeholders, and put that same database password in the host-side
 `DATABASE_URL`. A URL-safe database password is required because Compose constructs the container
-URL from it. Then run:
+URL from it. For the first startup, initialize the external history before starting the API:
 
 ```bash
+mkdir -p .relaynote-sync-history
+docker compose up -d --wait db
+docker compose build api
+docker compose run --rm api alembic upgrade head
+
+local_history() {
+  docker compose run --rm --user "$(id -u):$(id -g)" \
+    -v "$PWD/.relaynote-sync-history:/history-admin" \
+    -e SYNC_HISTORY_FILE=/history-admin/history.json \
+    api python -m app.sync_history_admin "$@"
+}
+local_history initialize
+local_history bind --previous unbound
+local_history activate
 docker compose up --build
 ```
+
+Keep the external ledger when restarting the same database. See the
+[restore and upgrade runbook](docs/restore-generation.md) before switching to another
+database history.
 
 Compose waits for PostgreSQL, applies `alembic upgrade head`, and starts the API on port 8000.
 Stop it with:
@@ -281,6 +299,12 @@ source .venv/bin/activate
 python -m pip install --upgrade pip
 python -m pip install -e '.[dev]'
 alembic upgrade head
+mkdir -p .relaynote-sync-history
+export SYNC_HISTORY_FILE="$PWD/.relaynote-sync-history/history.json"
+# Only for the initial ledger and unbound database.
+python -m app.sync_history_admin initialize
+python -m app.sync_history_admin bind --previous unbound
+python -m app.sync_history_admin activate
 uvicorn app.main:app --reload
 ```
 
@@ -412,6 +436,9 @@ The [deployment architecture](docs/deployment-architecture.md) compares two same
 hosting designs. The [security audit](docs/security-audit.md) ranks risks and identifies
 public-launch blockers. The [operations runbook](docs/production-readiness.md) covers
 retention, backups, database rewind and release rollback.
+
+The [Phase 4B-0 runbook](docs/staging-preparation.md) describes the verified development
+baseline, the local PostgreSQL privilege and restore drill, and the private staging gates.
 
 ## Browser conflict resolution
 

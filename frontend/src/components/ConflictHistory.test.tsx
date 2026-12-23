@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ConflictHistoryEntry } from '../domain/conflictHistory'
@@ -61,7 +61,7 @@ describe('conflict history view', () => {
 
   it('filters records, exports the explicit selection and recovers the reviewed text', async () => {
     const actions = callbacks()
-    const user = userEvent.setup()
+    const user = userEvent.setup({ delay: null })
     const createObjectURL = vi.fn().mockReturnValue('blob:conflict-export')
     const revokeObjectURL = vi.fn()
     vi.stubGlobal(
@@ -99,9 +99,11 @@ describe('conflict history view', () => {
       screen.getByRole('combobox', { name: 'Status' }),
       'resolved',
     )
-    await user.type(
+    fireEvent.change(
       screen.getByRole('searchbox', { name: 'Search conflicts' }),
-      'saved on this browser',
+      {
+        target: { value: 'saved on this browser' },
+      },
     )
     await user.click(screen.getByRole('button', { name: /Archived text/ }))
     const details = screen.getByRole('region', { name: 'Conflict details' })
@@ -128,7 +130,7 @@ describe('conflict history view', () => {
 
   it('protects open evidence and removes an archive only after explicit confirmation', async () => {
     const actions = callbacks()
-    const user = userEvent.setup()
+    const user = userEvent.setup({ delay: null })
     render(<ConflictHistory {...actions} />)
     await user.click(
       await screen.findByRole('button', { name: /Unresolved text/ }),

@@ -127,14 +127,13 @@ test.describe('live PostgreSQL push synchronization', () => {
             if (typeof parsed.accessToken !== 'string') {
               return { found: false, version: null }
             }
-            const response = await fetch('/api/v1/notes?limit=100', {
+            const response = await fetch('/api/v1/sync/bootstrap', {
               headers: { Authorization: `Bearer ${parsed.accessToken}` },
             })
             if (!response.ok) return { found: false, version: null }
-            const notes = (await response.json()) as Array<{
-              title?: unknown
-              version?: unknown
-            }>
+            const { notes } = (await response.json()) as {
+              notes: Array<{ title?: unknown; version?: unknown }>
+            }
             const match = notes.find((note) => note.title === expectedTitle)
             return {
               found: match !== undefined,

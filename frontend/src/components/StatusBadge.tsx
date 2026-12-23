@@ -1,5 +1,11 @@
 export type NoteDisplayStatus =
-  'synchronized' | 'local-only' | 'pending' | 'syncing' | 'conflict' | 'failed'
+  | 'synchronized'
+  | 'local-only'
+  | 'pending'
+  | 'syncing'
+  | 'conflict'
+  | 'failed'
+  | 'recovery-required'
 export type SaveStatus = NoteDisplayStatus | 'saving' | 'saved' | 'error'
 
 const LABELS: Record<SaveStatus, string> = {
@@ -9,6 +15,7 @@ const LABELS: Record<SaveStatus, string> = {
   syncing: 'Syncing…',
   conflict: 'Needs attention',
   failed: 'Sync failed',
+  'recovery-required': 'Recovery required',
   saving: 'Saving locally…',
   saved: 'Saved on this device',
   error: 'Not saved',

@@ -8,6 +8,7 @@ from app.schemas.note import NoteRead
 
 
 class BootstrapResponse(BaseModel):
+    generation: UUID = Field(description="External synchronization history identifier.")
     snapshot_sequence: int = Field(
         ge=0,
         description="Authoritative sequence for the returned note snapshot.",
@@ -146,3 +147,9 @@ class PushOperationResult(BaseModel):
 
 class PushResponse(BaseModel):
     results: List[PushOperationResult]
+
+
+class RecoveryReceipts(BaseModel):
+    receipts: List[PushOperationResult] = Field(
+        description="Only exact, surviving receipts. Missing entries remain uncertain."
+    )

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+record="$PWD/frontend/artifacts/reports/phase4b0/mac-demo-state.txt"
+export RELAYNOTE_EXPERIMENT_PORT=58443
+case "${1:-}" in
+  start)
+    if [[ -f "$record" ]] && [[ -f "$(cat "$record")/scope" ]]; then
+      scripts/experimental-local resume "$(cat "$record")"
+    else
+      mkdir -p "$(dirname "$record")"
+      demo_root=$(mktemp -d /tmp/relaynote-mac-demo.XXXXXXXX)
+      state="$demo_root/instance"
+      printf '%s\n' "$state" > "$record"
+      scripts/experimental-local init "$state"
+      scripts/experimental-local start "$state"
+    fi
+    printf 'Local URL: https://127.0.0.1:58443\n'
+    printf 'Demo state: %s\n' "$(cat "$record")"
+    ;;
+  stop)
+    [[ -f "$record" ]] || { echo 'No demo state found.' >&2; exit 1; }
+    scripts/experimental-local stop "$(cat "$record")"
+    ;;
+  *)
+    echo 'Usage: scripts/mac-demo {start|stop}' >&2
+    exit 2
+    ;;
+esac

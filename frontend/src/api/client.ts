@@ -23,7 +23,29 @@ import {
   OperationIdReusedError,
   SessionInvalidError,
   SyncCursorExpiredError,
+  SyncRecoveryRequiredError,
 } from './errors'
+
+export const SYNC_GENERATION_HEADER = 'X-RelayNote-Sync-Generation'
+
+export function isSyncGeneration(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+      value,
+    )
+  )
+}
+
+function syncHeaders(
+  token: string,
+  generation?: string,
+): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    ...(generation && { [SYNC_GENERATION_HEADER]: generation }),
+  }
+}
 
 type FetchImplementation = typeof fetch
 
@@ -183,6 +205,7 @@ function parseNote(value: unknown): ApiNote {
 function parseBootstrap(value: unknown): BootstrapResponse {
   if (
     !isRecord(value) ||
+    !isSyncGeneration(value.generation) ||
     !Number.isSafeInteger(value.snapshot_sequence) ||
     (value.snapshot_sequence as number) < 0 ||
     !Array.isArray(value.notes)
@@ -194,6 +217,7 @@ function parseBootstrap(value: unknown): BootstrapResponse {
     throw new InvalidApiResponseError()
   }
   return {
+    generation: value.generation,
     snapshot_sequence: value.snapshot_sequence as number,
     notes,
   }
@@ -391,9 +415,25 @@ export class RelayNoteApiClient {
       throwIfRequestAborted(syncSignal)
     }
     if (response.status === 409) {
+      if (
+        isRecord(payload) &&
+        isRecord(payload.detail) &&
+        payload.detail.code === 'sync_generation_mismatch'
+      ) {
+        if (!isSyncGeneration(payload.detail.generation))
+          throw new InvalidApiResponseError()
+        throw new SyncRecoveryRequiredError(payload.detail.generation)
+      }
       const operationId = parseOperationIdReused(payload)
       if (operationId) throw new OperationIdReusedError(operationId)
     }
+    if (
+      response.status === 428 &&
+      isRecord(payload) &&
+      isRecord(payload.detail) &&
+      payload.detail.code === 'sync_generation_required'
+    )
+      throw new SyncRecoveryRequiredError()
     throw new ApiError(
       syncSignal === undefined ? safeErrorMessage(payload, fallback) : fallback,
       {
@@ -451,6 +491,7 @@ export class RelayNoteApiClient {
     token: string,
     query: PullQuery,
     signal?: AbortSignal,
+    generation?: string,
   ): Promise<PullPage> {
     const params = new URLSearchParams({
       after_sequence: String(query.after_sequence),
@@ -462,7 +503,7 @@ export class RelayNoteApiClient {
       `/api/v1/sync/changes?${params.toString()}`,
       {
         method: 'GET',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: syncHeaders(token, generation),
         signal,
       },
     )
@@ -493,12 +534,13 @@ export class RelayNoteApiClient {
     token: string,
     noteId: string,
     signal?: AbortSignal,
+    generation?: string,
   ): Promise<ApiNote | null> {
     const response = await this.fetch(
       `/api/v1/notes/${encodeURIComponent(noteId)}`,
       {
         method: 'GET',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: syncHeaders(token, generation),
         signal,
       },
     )
@@ -523,12 +565,12 @@ export class RelayNoteApiClient {
   async push(
     accessToken: string,
     payload: PushRequest,
-    options: { signal?: AbortSignal } = {},
+    options: { signal?: AbortSignal; generation?: string } = {},
   ): Promise<PushResponse> {
     const response = await this.fetch('/api/v1/sync/push', {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${accessToken}`,
+        ...syncHeaders(accessToken, options.generation),
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(payload),
@@ -544,5 +586,34 @@ export class RelayNoteApiClient {
       await responseJson(response, options.signal),
       payload,
     )
+  }
+
+  async recoveryReceipts(
+    token: string,
+    generation: string,
+    payload: PushRequest,
+  ): Promise<PushOperationResult[]> {
+    const response = await this.fetch('/api/v1/sync/recovery/receipts', {
+      method: 'POST',
+      headers: {
+        ...syncHeaders(token, generation),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    })
+    if (!response.ok)
+      await this.reject(response, 'Could not verify recovery receipts.', null)
+    const body: unknown = await responseJson(response)
+    if (!isRecord(body) || !Array.isArray(body.receipts))
+      throw new InvalidApiResponseError()
+    const known = new Set(
+      payload.operations.map((operation) => operation.operation_id),
+    )
+    return body.receipts.map((entry: unknown) => {
+      const receipt = parsePushResult(entry)
+      if (!receipt.replayed || !known.delete(receipt.operation_id))
+        throw new InvalidApiResponseError()
+      return receipt
+    })
   }
 }

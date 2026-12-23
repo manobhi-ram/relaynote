@@ -82,7 +82,7 @@ def _load_change_rows(
     return list(db.scalars(statement).all())
 
 
-def bootstrap(db: Session, owner_id: UUID) -> BootstrapResponse:
+def bootstrap(db: Session, owner_id: UUID, generation: UUID) -> BootstrapResponse:
     try:
         owner = _lock_user_stream(db, owner_id)
         note_count, text_bytes = _measure_bootstrap(db, owner_id)
@@ -91,6 +91,7 @@ def bootstrap(db: Session, owner_id: UUID) -> BootstrapResponse:
 
         notes = _load_active_notes(db, owner_id)
         response = BootstrapResponse(
+            generation=generation,
             snapshot_sequence=owner.sync_sequence,
             notes=[NoteRead.model_validate(note) for note in notes],
         )

@@ -172,10 +172,18 @@ class ApiClient:
         if login.response.status_code != 200:
             raise BenchmarkCorrectnessError(f"login failed with HTTP {login.response.status_code}")
         token, _ = login.json()
+        headers = {"Authorization": f"Bearer {token['access_token']}"}
+        snapshot = self.request("GET", "/api/v1/sync/bootstrap", headers=headers)
+        if snapshot.response.status_code != 200:
+            raise BenchmarkCorrectnessError(
+                f"generation discovery failed with HTTP {snapshot.response.status_code}"
+            )
+        snapshot_body, _ = snapshot.json()
+        headers["X-RelayNote-Sync-Generation"] = snapshot_body["generation"]
         return AuthenticatedUser(
             user_id=registered["id"],
             email=email,
-            headers={"Authorization": f"Bearer {token['access_token']}"},
+            headers=headers,
         )
 
     @staticmethod

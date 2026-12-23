@@ -1,14 +1,14 @@
 from typing import Annotated, List
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
-from app.api.dependencies import CurrentUser, DatabaseSession
+from app.api.dependencies import CurrentUser, DatabaseSession, client_generation
 from app.schemas.note import NoteCreate, NoteRead, NoteUpdate
 from app.services import notes as note_service
 from app.services.exceptions import NoteNotFoundError, NoteVersionConflictError
 
-router = APIRouter(prefix="/notes", tags=["notes"])
+router = APIRouter(prefix="/notes", tags=["notes"], dependencies=[Depends(client_generation)])
 
 
 def not_found_error() -> HTTPException:

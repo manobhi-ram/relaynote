@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto'
+import { TEST_SYNC_GENERATION } from '../test/syncGeneration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { RelayNoteApiClient, type PushRequest } from '../api'
@@ -69,7 +70,11 @@ async function settle(
 
 async function seeded(options: RepositoryOptions = {}) {
   const db = repository(options)
-  await db.applyBootstrap(OWNER, { snapshot_sequence: 1, notes: [server(1)] })
+  await db.applyBootstrap(OWNER, {
+    generation: TEST_SYNC_GENERATION,
+    snapshot_sequence: 1,
+    notes: [server(1)],
+  })
   const { operation: original } = await db.updateNote(OWNER, ID, edits)
   const [submitted] = await db.preparePushBatch(OWNER)
   await settle(db, submitted!, 'conflict', 2)
@@ -237,7 +242,11 @@ describe('manual conflict resolution with IndexedDB', () => {
       resolution: { state: 'resolving' },
     })
     fail = false
-    await db.applyBootstrap(OWNER, { snapshot_sequence: 4, notes: [server(4)] })
+    await db.applyBootstrap(OWNER, {
+      generation: TEST_SYNC_GENERATION,
+      snapshot_sequence: 4,
+      notes: [server(4)],
+    })
     await settle(db, submission!, 'applied', 3, true)
     expect((await db.listConflicts(OWNER))[0]?.resolution?.state).toBe(
       'completed',

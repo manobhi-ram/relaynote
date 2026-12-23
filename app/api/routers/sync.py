@@ -1,9 +1,22 @@
 from typing import Annotated, Optional
+from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
-from app.api.dependencies import CurrentUser, DatabaseSession
-from app.schemas.sync import BootstrapResponse, PullResponse, PushRequest, PushResponse
+from app.api.dependencies import (
+    ClientGeneration,
+    CurrentUser,
+    DatabaseSession,
+    active_generation,
+    verify_generation,
+)
+from app.schemas.sync import (
+    BootstrapResponse,
+    PullResponse,
+    PushRequest,
+    PushResponse,
+    RecoveryReceipts,
+)
 from app.services import push as push_service
 from app.services import sync as sync_service
 from app.services.exceptions import (
@@ -30,9 +43,10 @@ router = APIRouter(prefix="/sync", tags=["synchronization"])
 def bootstrap(
     db: DatabaseSession,
     current_user: CurrentUser,
+    generation: Annotated[UUID, Depends(active_generation)],
 ) -> BootstrapResponse:
     try:
-        return sync_service.bootstrap(db, current_user.id)
+        return sync_service.bootstrap(db, current_user.id, generation)
     except BootstrapTooLargeError as exc:
         raise HTTPException(
             status_code=413,
@@ -65,6 +79,7 @@ def pull_changes(
     ],
     db: DatabaseSession,
     current_user: CurrentUser,
+    _generation: ClientGeneration,
     limit: Annotated[int, Query(ge=1, le=100)] = 100,
     snapshot_sequence: Annotated[
         Optional[int],
@@ -129,12 +144,19 @@ def pull_changes(
 )
 def push_changes(
     payload: PushRequest,
+    request: Request,
     db: DatabaseSession,
     current_user: CurrentUser,
+    generation: ClientGeneration,
 ) -> PushResponse:
     owner_id = current_user.id
     try:
-        return push_service.push_batch(db, owner_id, payload)
+        return push_service.push_batch(
+            db,
+            owner_id,
+            payload,
+            verify_history=lambda: verify_generation(request, db, generation),
+        )
     except OperationIdReusedError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -144,3 +166,14 @@ def push_changes(
                 "operation_id": str(exc.operation_id),
             },
         ) from exc
+
+
+@router.post("/recovery/receipts", response_model=RecoveryReceipts)
+def recovery_receipts(
+    payload: PushRequest,
+    db: DatabaseSession,
+    current_user: CurrentUser,
+    _generation: ClientGeneration,
+) -> RecoveryReceipts:
+    """Read exact, surviving operation records without replaying any mutation."""
+    return RecoveryReceipts(receipts=push_service.surviving_receipts(db, current_user.id, payload))

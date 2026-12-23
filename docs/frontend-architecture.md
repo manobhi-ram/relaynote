@@ -7,6 +7,15 @@ remote changes through a dedicated pull controller. Both use the existing FastAP
 A push result acknowledges one mutation. Only a committed pull page or bootstrap snapshot updates
 the browser's durable pull position.
 
+## Restore recovery
+
+IndexedDB version 3 retains existing records. Bootstrapped workspaces without a generation
+are quarantined for review. Push binds frozen submissions to the workspace's generation.
+Pull uses that value for pagination and hydration. Local transactions reject results after a
+recovery flag is stored. The old projection, drafts and conflicts remain available across
+reload. Receipt verification is explicit and never replays an operation.
+[Recovery and compatibility](restore-generation.md#browser-evidence-and-manual-recovery)
+
 ## Modules and responsibilities
 
 ```text
@@ -43,7 +52,7 @@ state, and React owns the active view.
 
 ## IndexedDB schema and three kinds of state
 
-Database version 2 uses five stores:
+Database version 3 uses the existing five stores:
 
 | Store        | Key                     | Purpose                                                         |
 | ------------ | ----------------------- | --------------------------------------------------------------- |

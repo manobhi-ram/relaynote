@@ -1,3 +1,4 @@
+import { TEST_SYNC_GENERATION } from './test/syncGeneration'
 import {
   act,
   fireEvent,
@@ -58,6 +59,19 @@ function jsonResponse(value: unknown, status = 200): Response {
   })
 }
 
+function flushHiddenEditor() {
+  const visibility = vi
+    .spyOn(document, 'visibilityState', 'get')
+    .mockReturnValue('hidden')
+  try {
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+  } finally {
+    visibility.mockRestore()
+  }
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>((complete) => {
@@ -92,6 +106,7 @@ async function seedWorkspace(
 ): Promise<void> {
   await localRepository.initializeWorkspace(userId, email)
   await localRepository.applyBootstrap(userId, {
+    generation: TEST_SYNC_GENERATION,
     snapshot_sequence: 4,
     notes: [
       {
@@ -132,13 +147,28 @@ describe('RelayNote application', () => {
     auth.establish(token(USER_A), 'a@example.com')
     const firstResponse = deferred<Response>()
     const nextLocalSave = deferred<void>()
+    const nextAcknowledgment = deferred<void>()
+    const applyPushResults = local.applyPushResults.bind(local)
+    vi.spyOn(local, 'applyPushResults').mockImplementation(async (...args) => {
+      const summary = await applyPushResults(...args)
+      if (args[2].some((result) => result.noteVersion === 4))
+        nextAcknowledgment.resolve()
+      return summary
+    })
     const update = local.updateNote.bind(local)
     vi.spyOn(local, 'updateNote').mockImplementation(async (...args) => {
       await nextLocalSave.promise
       return update(...args)
     })
     const sent: PushRequest['operations'] = []
-    const api = apiWith((_path, init) => {
+    const api = apiWith((path, init) => {
+      if (path.includes('/api/v1/sync/changes?'))
+        return jsonResponse({
+          changes: [],
+          snapshot_sequence: 4,
+          next_sequence: 4,
+          has_more: false,
+        })
       if (typeof init?.body !== 'string')
         throw new Error('Expected push payload')
       const request = JSON.parse(init.body) as PushRequest
@@ -185,6 +215,10 @@ describe('RelayNote application', () => {
     } finally {
       nextLocalSave.resolve()
     }
+    // Flush the newer edit through the visibility lifecycle without waiting for
+    // the autosave timer to compete with asynchronous IndexedDB acknowledgments.
+    flushHiddenEditor()
+    await act(() => nextAcknowledgment.promise)
     expect(await screen.findByText('Server version 4')).toBeInTheDocument()
     expect(sent[1]).toMatchObject({
       base_version: 3,
@@ -205,9 +239,9 @@ describe('RelayNote application', () => {
     await seedWorkspace(local, USER_A, 'a@example.com', NOTE_A, 'Server title')
     const auth = manager()
     auth.establish(token(USER_A), 'a@example.com')
-    vi.spyOn(local, 'updateNote').mockRejectedValueOnce(
-      new Error('Local write failed'),
-    )
+    const failingWrite = vi
+      .spyOn(local, 'updateNote')
+      .mockRejectedValue(new Error('Local write failed'))
     const request = vi.fn(() => jsonResponse({}, 500))
     const user = userEvent.setup()
     render(
@@ -219,6 +253,7 @@ describe('RelayNote application', () => {
     )
     const content = await screen.findByLabelText('Note content')
     fireEvent.change(content, { target: { value: 'Keep this unsaved text' } })
+    flushHiddenEditor()
 
     const retry = await screen.findByRole(
       'button',
@@ -230,6 +265,7 @@ describe('RelayNote application', () => {
     expect(await local.listOperations(USER_A)).toEqual([])
     expect(request).not.toHaveBeenCalled()
 
+    failingWrite.mockRestore()
     await user.click(retry)
     expect(await screen.findByText('Saved on this device')).toBeInTheDocument()
     expect(await local.listOperations(USER_A)).toEqual([
@@ -253,6 +289,7 @@ describe('RelayNote application', () => {
           'Bearer ',
         )
         return jsonResponse({
+          generation: TEST_SYNC_GENERATION,
           snapshot_sequence: 17,
           notes: [
             {
@@ -354,6 +391,7 @@ describe('RelayNote application', () => {
     const localRepository = repository()
     await localRepository.initializeWorkspace(USER_A, 'a@example.com')
     await localRepository.applyBootstrap(USER_A, {
+      generation: TEST_SYNC_GENERATION,
       snapshot_sequence: 0,
       notes: [],
     })
@@ -416,6 +454,7 @@ describe('RelayNote application', () => {
     const localRepository = repository()
     await localRepository.initializeWorkspace(USER_A, 'a@example.com')
     await localRepository.applyBootstrap(USER_A, {
+      generation: TEST_SYNC_GENERATION,
       snapshot_sequence: 0,
       notes: [],
     })

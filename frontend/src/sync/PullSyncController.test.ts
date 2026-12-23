@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto'
+import { TEST_SYNC_GENERATION } from '../test/syncGeneration'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   RelayNoteApiClient,
@@ -121,6 +122,7 @@ describe('pull with scripted HTTP and IndexedDB', () => {
   it('completes an empty round without moving the cursor or hydrating a note', async () => {
     const repository = local()
     await repository.applyBootstrap(A, {
+      generation: TEST_SYNC_GENERATION,
       snapshot_sequence: 5,
       notes: [note(2)],
     })
@@ -139,7 +141,11 @@ describe('pull with scripted HTTP and IndexedDB', () => {
 
   it('rejects a server response that changes a previously pinned bound', async () => {
     const repository = local()
-    await repository.applyBootstrap(A, { snapshot_sequence: 0, notes: [] })
+    await repository.applyBootstrap(A, {
+      generation: TEST_SYNC_GENERATION,
+      snapshot_sequence: 0,
+      notes: [],
+    })
     const { apiClient } = transport((path) => {
       if (path.includes('after_sequence=0'))
         return response(page(0, 2, [change(1, 1, 'created')]))
@@ -156,9 +162,60 @@ describe('pull with scripted HTTP and IndexedDB', () => {
     })
   })
 
+  it('keeps the acknowledged cursor and pending edits when a restored server reports a future cursor', async () => {
+    const repository = local()
+    await repository.applyBootstrap(A, {
+      generation: TEST_SYNC_GENERATION,
+      snapshot_sequence: 3,
+      notes: [note(2)],
+    })
+    await repository.updateNote(A, ID, {
+      title: 'Server v2',
+      content: 'Offline edit',
+    })
+    const before = await repository.getSyncState(A)
+    const queued = await repository.listOperations(A)
+    expect(queued).toHaveLength(1)
+    const { apiClient, fetch } = transport((path) => {
+      expect(path).toContain('/sync/changes?after_sequence=3')
+      return response(
+        {
+          detail: {
+            code: 'future_cursor',
+            message: 'after_sequence is ahead of the server',
+            field: 'after_sequence',
+            provided: 3,
+            current_sequence: 1,
+          },
+        },
+        409,
+      )
+    })
+    const { controller, states } = pull(repository, apiClient)
+    await controller.syncNow()
+    expect(fetch).toHaveBeenCalledOnce()
+    expect(states.at(-1)).toMatchObject({
+      phase: 'error',
+      errorCode: 'pull_failed',
+    })
+    expect(await repository.getSyncState(A)).toEqual(before)
+    expect(await repository.listOperations(A)).toEqual(queued)
+    expect(await repository.listNotes(A)).toMatchObject([
+      {
+        noteId: ID,
+        serverState: note(2),
+        localState: { content: 'Offline edit' },
+      },
+    ])
+  })
+
   it('coalesces metadata and accepts a newer body without advancing past the bound', async () => {
     const repository = local()
-    await repository.applyBootstrap(A, { snapshot_sequence: 0, notes: [] })
+    await repository.applyBootstrap(A, {
+      generation: TEST_SYNC_GENERATION,
+      snapshot_sequence: 0,
+      notes: [],
+    })
     const { apiClient, fetch } = transport((path, init) => {
       expect(new Headers(init?.headers).get('Authorization')).toBe(
         'Bearer test-account-a',
@@ -184,7 +241,11 @@ describe('pull with scripted HTTP and IndexedDB', () => {
 
   it('resumes the saved window after failure and reload, then reads later writes in a new round', async () => {
     const repository = local()
-    await repository.applyBootstrap(A, { snapshot_sequence: 0, notes: [] })
+    await repository.applyBootstrap(A, {
+      generation: TEST_SYNC_GENERATION,
+      snapshot_sequence: 0,
+      notes: [],
+    })
     const queries: PullQuery[] = []
     let failSecond = true
     const { apiClient } = transport((path) => {
@@ -242,6 +303,7 @@ describe('pull with scripted HTTP and IndexedDB', () => {
       },
     })
     await repository.applyBootstrap(A, {
+      generation: TEST_SYNC_GENERATION,
       snapshot_sequence: 1,
       notes: [note(1)],
     })
@@ -281,6 +343,7 @@ describe('pull with scripted HTTP and IndexedDB', () => {
   it('treats an authenticated hydration 404 as absence and preserves edits through its later tombstone', async () => {
     const repository = local()
     await repository.applyBootstrap(A, {
+      generation: TEST_SYNC_GENERATION,
       snapshot_sequence: 1,
       notes: [note(1)],
     })
@@ -325,6 +388,7 @@ describe('pull with scripted HTTP and IndexedDB', () => {
   ])('leaves the page unapplied for %s', async (_label, body, status) => {
     const repository = local()
     await repository.applyBootstrap(A, {
+      generation: TEST_SYNC_GENERATION,
       snapshot_sequence: 1,
       notes: [note(1)],
     })
@@ -348,7 +412,11 @@ describe('pull with scripted HTTP and IndexedDB', () => {
     'rejects an invalid page before hydration or persistence',
     async (badPage) => {
       const repository = local()
-      await repository.applyBootstrap(A, { snapshot_sequence: 0, notes: [] })
+      await repository.applyBootstrap(A, {
+        generation: TEST_SYNC_GENERATION,
+        snapshot_sequence: 0,
+        notes: [],
+      })
       const { apiClient, fetch } = transport(() => response(badPage))
       const { controller, states } = pull(repository, apiClient)
       await controller.syncNow()
@@ -361,6 +429,7 @@ describe('pull with scripted HTTP and IndexedDB', () => {
   it('preserves submitted bytes and later edits while a delayed push outcome is reconciled', async () => {
     const repository = local()
     await repository.applyBootstrap(A, {
+      generation: TEST_SYNC_GENERATION,
       snapshot_sequence: 1,
       notes: [note(1)],
     })
@@ -415,7 +484,11 @@ describe('pull with scripted HTTP and IndexedDB', () => {
 
   it('serializes a pull with push and coalesces duplicate local pull triggers', async () => {
     const repository = local()
-    await repository.applyBootstrap(A, { snapshot_sequence: 0, notes: [] })
+    await repository.applyBootstrap(A, {
+      generation: TEST_SYNC_GENERATION,
+      snapshot_sequence: 0,
+      notes: [],
+    })
     const { operation } = await repository.createNote(
       A,
       { title: 'Own note', content: 'Own text' },
@@ -468,6 +541,7 @@ describe('pull with scripted HTTP and IndexedDB', () => {
     async (status) => {
       const repository = local()
       await repository.applyBootstrap(A, {
+        generation: TEST_SYNC_GENERATION,
         snapshot_sequence: 1,
         notes: [note(1)],
       })
@@ -489,7 +563,11 @@ describe('pull with scripted HTTP and IndexedDB', () => {
             410,
           )
         if (status === 200)
-          return response({ snapshot_sequence: 4, notes: [note(4)] })
+          return response({
+            generation: TEST_SYNC_GENERATION,
+            snapshot_sequence: 4,
+            notes: [note(4)],
+          })
         return response(
           {
             detail: {
@@ -528,8 +606,13 @@ describe('pull with scripted HTTP and IndexedDB', () => {
 
   it('discards a late response after account switch and keeps the other partition private', async () => {
     const repository = local()
-    await repository.applyBootstrap(A, { snapshot_sequence: 0, notes: [] })
+    await repository.applyBootstrap(A, {
+      generation: TEST_SYNC_GENERATION,
+      snapshot_sequence: 0,
+      notes: [],
+    })
     await repository.applyBootstrap(B, {
+      generation: TEST_SYNC_GENERATION,
       snapshot_sequence: 0,
       notes: [note(1, OTHER)],
     })
@@ -556,6 +639,7 @@ describe('pull with scripted HTTP and IndexedDB', () => {
   it('captures the old editor base when a remote deletion commits just before autosave', async () => {
     const repository = local()
     await repository.applyBootstrap(A, {
+      generation: TEST_SYNC_GENERATION,
       snapshot_sequence: 1,
       notes: [note(1)],
     })
@@ -580,7 +664,11 @@ describe('pull with scripted HTTP and IndexedDB', () => {
 
   it('does not resurrect a submitted create omitted by a newer recovery snapshot', async () => {
     const repository = local()
-    await repository.applyBootstrap(A, { snapshot_sequence: 0, notes: [] })
+    await repository.applyBootstrap(A, {
+      generation: TEST_SYNC_GENERATION,
+      snapshot_sequence: 0,
+      notes: [],
+    })
     const { operation } = await repository.createNote(
       A,
       { title: 'Ambiguous create', content: '' },
@@ -588,7 +676,11 @@ describe('pull with scripted HTTP and IndexedDB', () => {
     )
     const submitted = await repository.preparePushBatch(A)
     // The server applied the create, then deleted it before the snapshot.
-    await repository.applyBootstrap(A, { snapshot_sequence: 2, notes: [] })
+    await repository.applyBootstrap(A, {
+      generation: TEST_SYNC_GENERATION,
+      snapshot_sequence: 2,
+      notes: [],
+    })
     expect(await repository.listOperations(A)).toEqual(submitted)
     expect(await repository.listNotes(A)).toHaveLength(1)
     const result = {

@@ -9,7 +9,7 @@ import type {
   WorkspaceRecord,
 } from '../domain/models'
 
-export const RELAYNOTE_DB_VERSION = 2
+export const RELAYNOTE_DB_VERSION = 3
 export const DEFAULT_RELAYNOTE_DB_NAME = 'relaynote'
 
 export interface RelayNoteDatabase extends DBSchema {

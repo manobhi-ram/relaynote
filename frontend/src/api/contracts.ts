@@ -20,6 +20,7 @@ export interface ApiNote {
 }
 
 export interface BootstrapResponse {
+  generation: string
   snapshot_sequence: number
   notes: ApiNote[]
 }

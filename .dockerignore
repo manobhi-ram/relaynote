@@ -18,6 +18,8 @@ frontend/test-results
 frontend/artifacts
 frontend/playwright/.auth
 **/relaynote-conflict-history*.json
+**/relaynote-sync-recovery*.json
+.relaynote-sync-history
 **/*.dump
 **/*.pgdump
 **/*.sql.gz
@@ -27,4 +29,7 @@ frontend/playwright/.auth
 **/*.sqlite3-*
 frontend/.env
 frontend/.env.*
+**/*.key
+**/*.pem
+**/*.p12
 

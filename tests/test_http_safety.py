@@ -6,7 +6,7 @@ from sqlalchemy.exc import DataError, OperationalError
 from sqlalchemy.orm import Session
 
 from app.core import http_safety
-from app.core.config import Settings
+from app.core.config import Settings, get_settings
 from app.main import create_app
 from app.models.user import User
 from app.services import notes
@@ -24,6 +24,20 @@ def test_personal_api_responses_are_not_cacheable(client) -> None:
         assert response.headers["X-Content-Type-Options"] == "nosniff"
         assert response.headers["Referrer-Policy"] == "no-referrer"
         assert response.headers["X-Frame-Options"] == "DENY"
+
+
+def test_disabled_registration_rejects_valid_requests_without_creating_users(
+    client, db_session, monkeypatch
+) -> None:
+    disabled = get_settings().model_copy(update={"registration_enabled": False})
+    monkeypatch.setattr("app.api.routers.auth.get_settings", lambda: disabled)
+    response = client.post(
+        "/api/v1/auth/register",
+        json={"email": "tester@example.com", "password": "synthetic-passphrase"},
+    )
+    assert response.status_code == 403
+    assert response.json()["detail"]["code"] == "registration_disabled"
+    assert db_session.scalar(select(User.id)) is None
 
 
 @pytest.mark.parametrize("streamed", [False, True])
@@ -110,7 +124,12 @@ def test_production_api_docs_default_to_disabled(monkeypatch, override, expected
         api_docs_enabled=override,
     )
     monkeypatch.setattr("app.main.get_settings", lambda: production)
-    with TestClient(create_app()) as client:
+    from app.db.session import get_db
+    from app.main import app
+
+    application = create_app()
+    application.dependency_overrides[get_db] = app.dependency_overrides[get_db]
+    with TestClient(application) as client:
         for route in ("/docs", "/redoc", "/openapi.json"):
             assert client.get(route).status_code == expected
 

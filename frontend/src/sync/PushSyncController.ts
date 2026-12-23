@@ -5,6 +5,7 @@ import {
   ApiRequestAbortedError,
   OperationIdReusedError,
   SessionInvalidError,
+  SyncRecoveryRequiredError,
   isTransientApiError,
 } from '../api/errors'
 import type { AuthSession } from '../auth'
@@ -76,7 +77,9 @@ function defaultSleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => globalThis.setTimeout(resolve, milliseconds))
 }
 
-function freezeOperation(operation: PendingOperationRecord): PushOperation {
+export function freezeOperation(
+  operation: PendingOperationRecord,
+): PushOperation {
   if (operation.type === 'create') {
     if (operation.title === undefined || operation.content === undefined) {
       throw new OperationIntegrityError(
@@ -412,10 +415,20 @@ export class PushSyncController {
       if (!this.isCurrent(session, generation)) return this.state
 
       let batch: PendingOperationRecord[]
+      let syncGeneration: string | undefined
       try {
-        batch = await this.repository.preparePushBatch(session.userId, 50)
+        syncGeneration = await this.repository.requireSyncGeneration(
+          session.userId,
+        )
+        batch = await this.repository.preparePushBatch(
+          session.userId,
+          50,
+          syncGeneration,
+        )
       } catch (error) {
         if (!this.isCurrent(session, generation)) return this.state
+        if (error instanceof SyncRecoveryRequiredError)
+          return this.finishPermanentError(session, error, error.code)
         return this.finishPermanentError(session, error, 'local_storage_error')
       }
 
@@ -498,7 +511,7 @@ export class PushSyncController {
         const response = await this.apiClient.push(
           session.accessToken,
           request,
-          { signal: abortController.signal },
+          { signal: abortController.signal, generation: syncGeneration },
         )
         globalThis.clearTimeout(timeout)
         if (this.activeAbortController === abortController)
@@ -550,6 +563,16 @@ export class PushSyncController {
         }
 
         if (!this.isCurrent(session, generation)) return this.state
+
+        if (error instanceof SyncRecoveryRequiredError) {
+          await this.repository.requireSyncRecovery(
+            session.userId,
+            syncGeneration,
+            error.serverGeneration,
+          )
+          await this.onLocalStateChanged?.(session)
+          return this.finishPermanentError(session, error, error.code)
+        }
 
         if (error instanceof OperationIdReusedError) {
           if (

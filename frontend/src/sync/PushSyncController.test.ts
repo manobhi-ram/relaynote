@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto'
+import { TEST_SYNC_GENERATION } from '../test/syncGeneration'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -68,6 +69,7 @@ async function initialize(
 ): Promise<void> {
   await repository.initializeWorkspace(USER_A, 'a@example.com')
   await repository.applyBootstrap(USER_A, {
+    generation: TEST_SYNC_GENERATION,
     snapshot_sequence: cursor,
     notes,
   })

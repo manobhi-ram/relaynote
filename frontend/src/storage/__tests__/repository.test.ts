@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto'
+import { TEST_SYNC_GENERATION } from '../../test/syncGeneration'
 
 import { openDB } from 'idb'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -77,6 +78,7 @@ async function bootstrap(
   notes: ServerNote[],
 ): Promise<void> {
   await repository.applyBootstrap(userId, {
+    generation: TEST_SYNC_GENERATION,
     snapshot_sequence: sequence,
     notes,
   })
@@ -334,6 +336,7 @@ describe('RelayNoteRepository', () => {
     shouldFail = true
 
     const changedSnapshot: BootstrapSnapshot = {
+      generation: TEST_SYNC_GENERATION,
       snapshot_sequence: 7,
       notes: [serverNote(noteId, { title: 'Must roll back', version: 2 })],
     }
@@ -356,10 +359,15 @@ describe('RelayNoteRepository', () => {
     await bootstrap(repository, USER_A, 4, [serverNote(noteId)])
 
     await expect(
-      repository.applyBootstrap(USER_A, { snapshot_sequence: -1, notes: [] }),
+      repository.applyBootstrap(USER_A, {
+        generation: TEST_SYNC_GENERATION,
+        snapshot_sequence: -1,
+        notes: [],
+      }),
     ).rejects.toThrow('Invalid bootstrap snapshot sequence')
     await expect(
       repository.applyBootstrap(USER_A, {
+        generation: TEST_SYNC_GENERATION,
         snapshot_sequence: 5,
         notes: [serverNote(noteId), serverNote(noteId)],
       }),

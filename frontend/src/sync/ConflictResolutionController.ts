@@ -1,4 +1,8 @@
-import { SessionInvalidError, type RelayNoteApiClient } from '../api'
+import {
+  SessionInvalidError,
+  SyncRecoveryRequiredError,
+  type RelayNoteApiClient,
+} from '../api'
 import type { AuthSession } from '../auth'
 import type { ConflictComparison, ResolutionAction } from '../domain'
 import { ConflictResolutionError, type RelayNoteRepository } from '../storage'
@@ -31,7 +35,7 @@ export class ConflictResolutionController {
 
   async review(noteId: string): Promise<ConflictReview> {
     const session = this.session()
-    const { beforeReview, repository, apiClient } = this.options
+    const { beforeReview, repository } = this.options
     await beforeReview()
     this.assertSession(session)
     const local = await repository.readConflictComparison(
@@ -41,11 +45,7 @@ export class ConflictResolutionController {
     this.assertSession(session)
     if (!navigator.onLine) return { ...local, refreshFailed: true }
     try {
-      const server = await apiClient.getNote(
-        session.accessToken,
-        noteId,
-        this.deadline(),
-      )
+      const server = await this.currentNote(session, noteId)
       this.assertSession(session)
       return { ...local, server }
     } catch (error) {
@@ -63,7 +63,7 @@ export class ConflictResolutionController {
     action: ResolutionAction,
   ): Promise<ResolutionResult> {
     const session = this.session()
-    const { repository, apiClient, beforeReview } = this.options
+    const { repository, beforeReview } = this.options
     if (reviewed.conflict.userId !== session.userId) {
       throw new ConflictResolutionError(
         'This conflict belongs to another workspace.',
@@ -76,11 +76,7 @@ export class ConflictResolutionController {
         this.assertSession(session)
         try {
           const noteId = reviewed.conflict.noteId
-          const server = await apiClient.getNote(
-            session.accessToken,
-            noteId,
-            this.deadline(),
-          )
+          const server = await this.currentNote(session, noteId)
           this.assertSession(session)
           await beforeReview()
           this.assertSession(session)
@@ -109,6 +105,29 @@ export class ConflictResolutionController {
         }
       },
     )
+  }
+
+  private async currentNote(session: AuthSession, noteId: string) {
+    const { repository, apiClient } = this.options
+    const generation = await repository.requireSyncGeneration(session.userId)
+    this.assertSession(session)
+    try {
+      return await apiClient.getNote(
+        session.accessToken,
+        noteId,
+        this.deadline(),
+        generation,
+      )
+    } catch (error) {
+      if (error instanceof SyncRecoveryRequiredError && this.current(session)) {
+        await repository.requireSyncRecovery(
+          session.userId,
+          generation,
+          error.serverGeneration,
+        )
+      }
+      throw error
+    }
   }
 
   private session(): AuthSession {

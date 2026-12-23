@@ -1,8 +1,11 @@
+import { TEST_SYNC_GENERATION } from '../src/test/syncGeneration'
 import { readFile } from 'node:fs/promises'
 import { expect, test, type Page } from '@playwright/test'
+import { failureScreenshot, trace } from './qualification'
 import type { ConflictRecord } from '../src/domain/models'
 
 test.use({ actionTimeout: 10_000 })
+test.afterEach(async ({ page }) => failureScreenshot(page))
 
 const OWNER = '11111111-1111-4111-8111-111111111111'
 const OTHER = '22222222-2222-4222-8222-222222222222'
@@ -33,7 +36,13 @@ async function mockSession(page: Page) {
     })
   })
   await page.route('**/api/v1/sync/bootstrap', async (route) => {
-    await route.fulfill({ json: { notes: [], snapshot_sequence: 0 } })
+    await route.fulfill({
+      json: {
+        notes: [],
+        snapshot_sequence: 0,
+        generation: TEST_SYNC_GENERATION,
+      },
+    })
   })
   await page.route('**/api/v1/sync/changes?*', async (route) => {
     await route.fulfill({
@@ -180,6 +189,7 @@ test('real IndexedDB retains offline history for filtering, clipboard and export
   browserName,
 }, testInfo) => {
   test.setTimeout(60_000)
+  const record = trace(page, 'reader')
   await mockSession(page)
   const blockedPushes = await countBlockedPushes(page)
   if (browserName === 'chromium') {
@@ -226,10 +236,16 @@ test('real IndexedDB retains offline history for filtering, clipboard and export
   }
   await page.getByRole('checkbox', { name: /Select Archived title/ }).check()
   await page.getByRole('button', { name: 'Export selected (1)' }).click()
+  const downloadLink = page.getByRole('link', {
+    name: 'Download conflict JSON',
+  })
+  await expect(downloadLink).toHaveAttribute('href', /^blob:/)
+  record('export prepared, awaiting browser download')
   const [file] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByRole('link', { name: 'Download conflict JSON' }).click(),
+    downloadLink.press('Enter'),
   ])
+  record('download event received')
   expect(file.suggestedFilename()).toBe('relaynote-conflict-history.json')
   const exported = await readFile(await file.path(), 'utf8')
   expect(JSON.parse(exported) as unknown).toMatchObject({

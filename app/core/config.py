@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal, Optional
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -19,12 +20,14 @@ class Settings(BaseSettings):
     app_name: str = "RelayNote API"
     environment: Literal["development", "test", "production"] = "development"
     api_docs_enabled: Optional[bool] = None
+    registration_enabled: bool = True
     database_url: str = Field(min_length=1)
     secret_key: SecretStr
     access_token_expire_minutes: int = Field(default=30, ge=1, le=1440)
     jwt_algorithm: Literal["HS256"] = "HS256"
     jwt_issuer: str = "relaynote-api"
     jwt_audience: str = "relaynote-clients"
+    sync_history_file: Optional[Path] = None
 
     @field_validator("database_url")
     @classmethod

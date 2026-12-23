@@ -1,5 +1,12 @@
 # CI verification
 
+The private repository's audited SHA `a4c83dd1c9ca39262f753c75c11f17ca8a9d2956` passed all six
+hosted jobs. The newer SHA `76b84624561bb2f1f4cfc5bdee2bad62ba6aef77` failed Chromium, Firefox
+and the required aggregate check. Apply the gate to the exact commit proposed for release.
+[Audited run](https://github.com/manobhi-ram/relaynote/actions/runs/46167062435)
+· [Newer main run](https://github.com/manobhi-ram/relaynote/actions/runs/46167651098)
+· [Development branch and PR procedure](staging-preparation.md#canonical-development-workspace)
+
 [RelayNote CI](../.github/workflows/browser-tests.yml) runs on Ubuntu 24.04 x86-64. It pins Node
 24.13.0, Python 3.12.16, Node 24-based actions by commit, the npm lock, Python requirements,
 Playwright browser revisions and the PostgreSQL image digest. The backend runner creates a disposable PostgreSQL database

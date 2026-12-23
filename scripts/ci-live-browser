@@ -1,17 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export VITE_DEV_API_TARGET=http://127.0.0.1:58000
+api_port=${RELAYNOTE_E2E_API_PORT:-58000}
+export VITE_DEV_API_TARGET="http://127.0.0.1:$api_port"
 export RELAYNOTE_LIVE_E2E=1
 export RELAYNOTE_REQUIRE_BROWSER_PASS=1
-export RELAYNOTE_BROWSER_REPORT=artifacts/reports/live.json
-python -m alembic upgrade head
-python -m alembic check
-python -m uvicorn app.main:app --host 127.0.0.1 --port 58000 --no-access-log &
-api_pid=$!
-trap 'kill "$api_pid" 2>/dev/null || true; wait "$api_pid" 2>/dev/null || true' EXIT
+export RELAYNOTE_BROWSER_REPORT="${RELAYNOTE_BROWSER_REPORT:-artifacts/reports/live.json}"
+history_dir=$(mktemp -d)
+export SYNC_HISTORY_FILE="$history_dir/history.json"
+api_pid=
+cleanup() {
+  if [[ -n "$api_pid" ]]; then
+    kill "$api_pid" 2>/dev/null || true
+    wait "$api_pid" 2>/dev/null || true
+  fi
+  rm -f -- "$SYNC_HISTORY_FILE" "$SYNC_HISTORY_FILE.lock"
+  rmdir -- "$history_dir"
+}
+trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+python -m alembic upgrade head
+python -m alembic check
+python -m app.sync_history_admin initialize
+python -m app.sync_history_admin bind --previous unbound
+python -m app.sync_history_admin activate
+python -m uvicorn app.main:app --host 127.0.0.1 --port "$api_port" --no-access-log &
+api_pid=$!
 
 for attempt in {1..30}; do
   if curl -fsS --max-time 2 "$VITE_DEV_API_TARGET/ready" >/dev/null 2>&1; then break; fi
@@ -21,5 +36,6 @@ done
 curl -fsS --max-time 2 "$VITE_DEV_API_TARGET/ready" >/dev/null
 printf '%s\n' 'FastAPI readiness probe confirmed a PostgreSQL connection.'
 cd frontend
-npm run test:e2e -- "$@" 'e2e/live-' \
+if [[ "${RELAYNOTE_ALL_E2E:-0}" != 1 ]]; then set -- "$@" 'e2e/live-'; fi
+npm run test:e2e -- "$@" \
   --output=artifacts/live --trace=off --reporter=./e2e/privacy-reporter.ts

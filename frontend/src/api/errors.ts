@@ -95,6 +95,19 @@ export class SyncCursorExpiredError extends ApiError {
   }
 }
 
+export class SyncRecoveryRequiredError extends ApiError {
+  constructor(readonly serverGeneration?: string) {
+    super(
+      'Synchronization needs recovery. Your local notes and operations are preserved.',
+      {
+        status: serverGeneration ? 409 : null,
+        code: 'sync_recovery_required',
+      },
+    )
+    this.name = 'SyncRecoveryRequiredError'
+  }
+}
+
 export function isTransientApiError(error: unknown): boolean {
   if (
     error instanceof ApiUnavailableError ||

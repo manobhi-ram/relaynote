@@ -1,3 +1,4 @@
+import { TEST_SYNC_GENERATION } from '../src/test/syncGeneration'
 import { expect, test, type Page } from '@playwright/test'
 import type { PendingOperationRecord } from '../src/domain/models'
 
@@ -38,6 +39,7 @@ test('persists a local-only note in real browser IndexedDB across reload', async
     await route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({
+        generation: TEST_SYNC_GENERATION,
         snapshot_sequence: 8,
         notes: [
           {

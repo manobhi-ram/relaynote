@@ -1,15 +1,17 @@
 import logging
+from contextlib import asynccontextmanager, contextmanager
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.api.dependencies import DatabaseSession
 from app.api.router import api_router
 from app.core.config import get_settings
 from app.core.http_safety import HttpSafetyMiddleware
+from app.core.sync_history import HistoryUnavailable, require_active_history
+from app.db.session import get_db
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +21,14 @@ def create_app() -> FastAPI:
     docs_enabled = settings.api_docs_enabled
     if docs_enabled is None:
         docs_enabled = settings.environment != "production"
+
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        session_provider = application.dependency_overrides.get(get_db, get_db)
+        with contextmanager(session_provider)() as db:
+            require_active_history(db, application.state.sync_history_file)
+        yield
+
     application = FastAPI(
         title=settings.app_name,
         version="0.6.0",
@@ -31,7 +41,9 @@ def create_app() -> FastAPI:
         docs_url="/docs" if docs_enabled else None,
         redoc_url="/redoc" if docs_enabled else None,
         openapi_url="/openapi.json" if docs_enabled else None,
+        lifespan=lifespan,
     )
+    application.state.sync_history_file = settings.sync_history_file
     application.add_middleware(HttpSafetyMiddleware)
     application.include_router(api_router)
 
@@ -65,6 +77,11 @@ def create_app() -> FastAPI:
         logger.error("Database request failed (%s)", type(exc).__name__)
         return JSONResponse({"detail": "Database request failed"}, status_code=500)
 
+    @application.exception_handler(HistoryUnavailable)
+    async def history_unavailable(_request: Request, _exc: HistoryUnavailable) -> JSONResponse:
+        logger.warning("sync_history_unavailable")
+        return JSONResponse({"detail": {"code": "sync_history_unavailable"}}, status_code=503)
+
     @application.get("/health", tags=["health"])
     def health() -> dict:
         return {"status": "ok"}
@@ -74,8 +91,8 @@ def create_app() -> FastAPI:
     )
     def ready(db: DatabaseSession, response: Response) -> dict:
         try:
-            db.execute(text("SELECT 1"))
-        except SQLAlchemyError:
+            require_active_history(db, application.state.sync_history_file)
+        except HistoryUnavailable:
             response.status_code = 503
             return {"status": "unavailable"}
         return {"status": "ready"}
