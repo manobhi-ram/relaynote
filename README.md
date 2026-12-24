@@ -1,6 +1,6 @@
 # RelayNote
 
-RelayNote is a privacy-focused, multi-user notes API built as an interview-ready backend
+RelayNote is a privacy-focused, multi-user notes API built as a backend
 portfolio project. The repository contains Phase 1 authentication and isolated note CRUD plus the
 Phase 2A change log/tombstone foundations, Phase 2B bootstrap/pull/push APIs, and a Phase 2C-1
 multi-device synchronization simulator with end-to-end protocol tests. Phase 2C-2 adds a
